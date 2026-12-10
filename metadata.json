@@ -1,0 +1,6 @@
+{
+  "name": "JARVIS Mobile",
+  "description": "Local-first Android AI assistant and modular on-device agent prototype.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
