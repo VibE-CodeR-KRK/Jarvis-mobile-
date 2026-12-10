@@ -117,7 +117,7 @@ fun PrototypeDisclosureBanner(
     ) {
         Icon(
             imageVector = Icons.Outlined.Info,
-            contentDescription = "Prototype notice",
+            contentDescription = "System notice",
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(16.dp),
         )
@@ -207,11 +207,11 @@ fun RamAllocationBar(
     modifier: Modifier = Modifier,
 ) {
     val total = budget.totalPhysicalMb.toFloat().coerceAtLeast(1f)
-    val osFrac = (budget.osReservedMb / total).coerceIn(0f, 1f)
+    val osFrac = (budget.osAndBackgroundMb / total).coerceIn(0f, 1f)
     val modelFrac = ((budget.modelLoadedMb + budget.kvCacheMb) / total).coerceIn(0f, 1f - osFrac)
-    val usedGb = budget.usedPhysicalMb / 1024f
+    val availGb = budget.availablePhysicalMb / 1024f
     val totalGb = budget.totalPhysicalMb / 1024f
-    val headroomGb = budget.freePhysicalMb / 1024f
+    val usedGb = budget.usedPhysicalMb / 1024f
 
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -220,14 +220,18 @@ fun RamAllocationBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Physical RAM Budget (LPDDR5)",
+                text = "Live Physical RAM (Excl. Swap)",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = "${"%.1f".format(usedGb)} / ${"%.1f".format(totalGb)} GB",
+                text = if (budget.totalPhysicalMb > 0) {
+                    "${"%.2f".format(usedGb)} / ${"%.1f".format(totalGb)} GB"
+                } else {
+                    "Probe unavailable"
+                },
                 style = MaterialTheme.typography.labelMedium,
-                color = if (headroomGb < 1.5f) CautionAmber else MaterialTheme.colorScheme.primary,
+                color = if (budget.isLowMemory || availGb < 1.5f) CautionAmber else MaterialTheme.colorScheme.primary,
             )
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -265,19 +269,19 @@ fun RamAllocationBar(
         Spacer(modifier = Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             LegendDot(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                label = "OS/MIUI ${"%.1f".format(budget.osReservedMb / 1024f)}G",
+                label = "OS/Apps ${"%.1f".format(budget.osAndBackgroundMb / 1024f)}G",
             )
             LegendDot(
                 color = MaterialTheme.colorScheme.primary,
-                label = "Model+KV ${"%.1f".format((budget.modelLoadedMb + budget.kvCacheMb) / 1024f)}G",
+                label = "Model ${"%.1f".format((budget.modelLoadedMb + budget.kvCacheMb) / 1024f)}G",
             )
             LegendDot(
                 color = NominalGreen,
-                label = "Free ${"%.1f".format(headroomGb)}G",
+                label = "Avail ${"%.2f".format(availGb)}G",
             )
         }
     }

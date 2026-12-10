@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,6 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.MessageEntity
 import com.example.ui.JarvisUiState
+import com.example.ui.components.PrototypeDisclosureBanner
 import com.example.ui.components.TelemetryPill
 
 @Composable
@@ -86,7 +86,6 @@ fun ChatScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Top session & model context bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -111,8 +110,12 @@ fun ChatScreen(
                     )
                     Text(
                         text = state.activeModel?.let {
-                            "${it.displayName} · ${it.compatibleBackend.displayName} (Simulated)"
-                        } ?: "No model loaded · Tap Models",
+                            "${it.displayName} · ${it.compatibleBackend.displayName}"
+                        } ?: if (state.isNativeLlamaAvailable) {
+                            "No model loaded · Tap Switch"
+                        } else {
+                            "Native llama.cpp library missing (NDK build required)"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
@@ -141,7 +144,7 @@ fun ChatScreen(
                     onClick = onOpenModels,
                     modifier = Modifier.testTag("chat_switch_model_button"),
                 ) {
-                    Text("Switch")
+                    Text("Models")
                 }
                 IconButton(
                     onClick = onNewConversation,
@@ -156,7 +159,6 @@ fun ChatScreen(
             }
         }
 
-        // Context attachment chips
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -167,7 +169,7 @@ fun ChatScreen(
             FilterChip(
                 selected = state.injectMemoryContext,
                 onClick = onToggleMemoryInjection,
-                label = { Text("Room Memory (${state.memoryFacts.size})") },
+                label = { Text("FTS4 Memory (${state.memoryFacts.size})") },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Memory,
@@ -184,7 +186,12 @@ fun ChatScreen(
             FilterChip(
                 selected = state.attachScreenContext,
                 onClick = onToggleScreenContext,
-                label = { Text("Screen Snapshot") },
+                label = {
+                    Text(
+                        if (state.screenCapture.isExplicitVisibleSession) "Screen Frame Ready"
+                        else "Screen Frame (Empty)"
+                    )
+                },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.ScreenshotMonitor,
@@ -203,7 +210,6 @@ fun ChatScreen(
         Spacer(modifier = Modifier.height(6.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        // Messages list
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -212,46 +218,32 @@ fun ChatScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            if (!state.isNativeLlamaAvailable) {
+                item {
+                    PrototypeDisclosureBanner(
+                        text = "Native libjarvis_llama.so is not bundled in this APK (no Android NDK in build container). Install a verified .gguf and compile with -PenableNativeLlama=true to run inference.",
+                    )
+                }
+            }
+
             if (state.activeMessages.isEmpty() && state.streamingResponse == null) {
                 item {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(vertical = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "Offline Session Ready",
+                            text = "Offline Local Session",
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Messages are persisted locally in Room SQLite. Inference responses below use the prototype simulation adapter.",
+                            text = "Prompts run strictly against a loaded GGUF model in llama.cpp and persist in Room SQLite with FTS4 search.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        val starters = listOf(
-                            "Check Mi 10T 8 GB RAM headroom for Qwen 3B",
-                            "Compare LiteRT-LM vs llama.cpp on Adreno 650",
-                            "Summarize the active screen snapshot",
-                        )
-                        starters.forEach { starter ->
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(MaterialTheme.shapes.small)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small)
-                                    .clickable { onSendPrompt(starter) }
-                                    .padding(12.dp),
-                            ) {
-                                Text(
-                                    text = starter,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -274,18 +266,12 @@ fun ChatScreen(
                             )
                             .padding(14.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            TelemetryPill(
-                                label = "STREAMING · ${"%.1f".format(state.streamingTps)} tok/s · SIMULATED",
-                            )
-                        }
+                        TelemetryPill(
+                            label = "STREAMING · ${"%.1f".format(state.streamingTps)} tok/s",
+                        )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = state.streamingResponse.ifBlank { "Initializing KV cache..." },
+                            text = state.streamingResponse.ifBlank { "Evaluating prompt tokens..." },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -294,7 +280,6 @@ fun ChatScreen(
             }
         }
 
-        // Composer
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         Row(
             modifier = Modifier
@@ -320,7 +305,7 @@ fun ChatScreen(
                 onValueChange = { inputText = it },
                 placeholder = {
                     Text(
-                        text = "Ask JARVIS locally...",
+                        text = if (state.activeModel != null) "Ask JARVIS locally..." else "Load a GGUF model first...",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 },
@@ -424,11 +409,7 @@ private fun MessageItemRow(message: MessageEntity) {
                     color = MaterialTheme.colorScheme.primary,
                 )
                 Text(
-                    text = if (message.isSimulatedRuntime) {
-                        "${"%.1f".format(message.tokensPerSec)} tok/s · SIM"
-                    } else {
-                        "${"%.1f".format(message.tokensPerSec)} tok/s"
-                    },
+                    text = "${"%.1f".format(message.tokensPerSec)} tok/s · ${message.ttftMs}ms",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -60,7 +60,7 @@ fun MonitorScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = hw.deviceName,
                                 style = MaterialTheme.typography.titleLarge,
@@ -74,18 +74,20 @@ fun MonitorScreen(
                         }
                         TelemetryPill(
                             label = "${hw.batteryTempC}°C · ${hw.thermalState}",
-                            accentColor = if (hw.batteryTempC < 38f) NominalGreen else CautionAmber,
+                            accentColor = if (hw.batteryTempC < 40f) NominalGreen else CautionAmber,
                         )
                     }
                     Spacer(modifier = Modifier.height(14.dp))
-                    HardwareSpecRow("SoC", hw.soc)
-                    HardwareSpecRow("GPU", hw.gpu)
-                    HardwareSpecRow("DSP / NPU", hw.dsp)
-                    HardwareSpecRow("Memory", "${hw.physicalRamGb} GB Physical + ${hw.virtualRamGb} GB zRAM/Swap")
+                    HardwareSpecRow("Board / Hardware", hw.soc)
+                    HardwareSpecRow("Available Physical RAM", "${"%.2f".format(hw.availableRamGb)} GB / ${"%.1f".format(hw.physicalRamGb)} GB")
+                    HardwareSpecRow("OS Low-Memory Threshold", "${hw.lowMemoryThresholdMb} MB (isLowMemory=${hw.isLowMemory})")
+                    HardwareSpecRow("Configured Model Cap", "${state.maxModelRamMb} MB (virtual swap excluded)")
+                    HardwareSpecRow("Process CPU Time", "${hw.processCpuElapsedMs} ms")
                     HardwareSpecRow(
-                        "Storage",
+                        "App-Private Storage",
                         "${"%.1f".format(hw.freeStorageGb)} GB free / ${"%.1f".format(hw.totalStorageGb)} GB total",
                     )
+                    HardwareSpecRow("GPU / DSP", hw.gpu)
                 }
             }
 
@@ -97,21 +99,24 @@ fun MonitorScreen(
 
             item {
                 SectionHeader(
-                    title = "Decode Throughput (tok/s)",
-                    subtitle = "Recent simulated local inference sessions",
+                    title = "Measured Decode Throughput (tok/s)",
+                    subtitle = if (state.metricsTimeline.isEmpty()) {
+                        "Run a native llama.cpp inference turn to record real device tok/s"
+                    } else {
+                        "Measured on-device during this session"
+                    },
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 HairlineCard {
                     val points = state.metricsTimeline
                     if (points.size >= 2) {
-                        val maxTps = (points.maxOf { it.tokensPerSecond } * 1.2f).coerceAtLeast(10f)
+                        val maxTps = (points.maxOf { it.tokensPerSecond } * 1.2f).coerceAtLeast(5f)
                         Canvas(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(130.dp),
                         ) {
                             val stepX = size.width / (points.size - 1).coerceAtLeast(1)
-                            // Baseline grid lines
                             for (i in 0..2) {
                                 val y = size.height * (i / 2f)
                                 drawLine(
@@ -155,13 +160,19 @@ fun MonitorScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                     Text(
-                                        text = snap.timestampLabel,
+                                        text = "${snap.ttftMs}ms",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
                         }
+                    } else {
+                        Text(
+                            text = "No measured inference samples recorded yet. Native llama.cpp turns will populate real tok/s and TTFT.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

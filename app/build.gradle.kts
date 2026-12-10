@@ -1,11 +1,7 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
-  alias(libs.plugins.secrets)
-  alias(libs.plugins.google.services)
 }
 
 android {
@@ -20,6 +16,30 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    val enableNativeLlama = providers.gradleProperty("enableNativeLlama").orNull == "true"
+    val hasLlamaCppSource = rootProject.file("third_party/llama.cpp/CMakeLists.txt").exists()
+    if (enableNativeLlama && hasLlamaCppSource) {
+      ndk {
+        abiFilters += listOf("arm64-v8a")
+      }
+      externalNativeBuild {
+        cmake {
+          arguments += listOf(
+            "-DGGML_NATIVE=OFF",
+            "-DGGML_OPENMP=OFF",
+            "-DGGML_LLAMAFILE=OFF",
+            "-DLLAMA_OPENSSL=OFF",
+            "-DLLAMA_BUILD_TESTS=OFF",
+            "-DLLAMA_BUILD_EXAMPLES=OFF",
+            "-DLLAMA_BUILD_SERVER=OFF",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DANDROID_STL=c++_shared",
+          )
+          cppFlags += listOf("-std=c++17", "-O3", "-march=armv8.2-a+dotprod+fp16")
+        }
+      }
+    }
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -68,17 +88,21 @@ android {
     includeInApk = false
     includeInBundle = true
   }
+
+  val enableNativeLlama = providers.gradleProperty("enableNativeLlama").orNull == "true"
+  val hasLlamaCppSource = rootProject.file("third_party/llama.cpp/CMakeLists.txt").exists()
+  if (enableNativeLlama && hasLlamaCppSource) {
+    externalNativeBuild {
+      cmake {
+        path = file("src/main/cpp/CMakeLists.txt")
+      }
+    }
+  }
 }
 
-// Configure the Secrets Gradle Plugin to use .env and .env.example files
-// to match the convention used in Web projects.
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+ksp {
+  arg("room.schemaLocation", "$projectDir/schemas")
 }
-
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.
@@ -123,7 +147,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
-  // implementation(libs.okhttp)
+  implementation(libs.okhttp)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

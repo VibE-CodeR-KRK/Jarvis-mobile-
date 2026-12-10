@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -13,11 +20,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.PermissionStatus
@@ -33,13 +41,33 @@ import com.example.ui.theme.NominalGreen
 fun PermissionsScreen(
     state: JarvisUiState,
     onBack: () -> Unit,
-    onTogglePermission: (String) -> Unit,
+    onRefreshPermissions: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    createMediaProjectionIntent: () -> Intent,
+    onMediaProjectionResult: (Int, Intent?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+
+    val micLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { onRefreshPermissions() }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { onRefreshPermissions() }
+
+    val projectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { res ->
+        onMediaProjectionResult(res.resultCode, res.data)
+        onRefreshPermissions()
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         SubScreenTopBar(
             title = "Permissions Dashboard",
-            subtitle = "Zero-hidden-access user-controlled scopes",
+            subtitle = "Real Android OS permission & service status",
             onBack = onBack,
         )
 
@@ -50,12 +78,46 @@ fun PermissionsScreen(
         ) {
             item {
                 PrototypeDisclosureBanner(
-                    text = "Toggles below simulate permission states in the prototype. On physical Android 12+ devices, MediaProjection and AccessibilityService require explicit OS consent dialogs.",
+                    text = "Status reflects actual OS grants. Sensitive permissions are requested only when you tap an action.",
                 )
             }
 
+            if (Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
+                item {
+                    HairlineCard {
+                        Text(
+                            text = "MIUI / Xiaomi Background Reliability",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "MIUI battery optimization may suspend long GGUF downloads or unbind AccessibilityService. Set JARVIS Battery Saver to 'No restrictions' in App Info if needed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                context.startActivity(intent)
+                            },
+                        ) {
+                            Text("Open App Info")
+                        }
+                    }
+                }
+            }
+
             items(state.permissions, key = { it.id }) { perm ->
-                val isGranted = perm.status == PermissionStatus.GRANTED_SIMULATED
+                val isGranted = perm.status == PermissionStatus.GRANTED
+                val statusLabel = when (perm.id) {
+                    "perm_mediaprojection" -> if (isGranted) "SESSION ACTIVE" else "PER-SESSION CONSENT"
+                    else -> if (isGranted) "GRANTED" else "NOT GRANTED"
+                }
+
                 HairlineCard(highlighted = isGranted) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -63,18 +125,38 @@ fun PermissionsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         TelemetryPill(
-                            label = perm.status.label.uppercase(),
+                            label = statusLabel,
                             accentColor = when {
                                 isGranted -> NominalGreen
                                 perm.isSensitive -> CautionAmber
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             },
                         )
-                        Switch(
-                            checked = isGranted,
-                            onCheckedChange = { onTogglePermission(perm.id) },
-                            modifier = Modifier.testTag("perm_switch_${perm.id}"),
-                        )
+
+                        OutlinedButton(
+                            onClick = {
+                                when (perm.id) {
+                                    "perm_mic" -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    "perm_notifications" -> {
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }
+                                    "perm_accessibility" -> onOpenAccessibilitySettings()
+                                    "perm_mediaprojection" -> projectionLauncher.launch(createMediaProjectionIntent())
+                                }
+                            },
+                            modifier = Modifier.testTag("perm_action_${perm.id}"),
+                        ) {
+                            Text(
+                                when (perm.id) {
+                                    "perm_accessibility" -> if (isGranted) "OS Settings" else "Enable"
+                                    "perm_mediaprojection" -> "Test Capture"
+                                    "perm_notifications" -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) "Auto (API <33)" else if (isGranted) "Granted" else "Grant"
+                                    else -> if (isGranted) "Granted" else "Grant"
+                                }
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(8.dp))

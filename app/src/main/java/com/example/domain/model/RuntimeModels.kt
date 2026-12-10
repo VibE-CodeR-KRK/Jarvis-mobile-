@@ -5,22 +5,22 @@ enum class RuntimeBackend(
     val supportedFormats: List<ModelFormat>,
     val accelerationTarget: String,
 ) {
-    LITERT_LM(
-        displayName = "LiteRT-LM",
-        supportedFormats = listOf(ModelFormat.TASK_LITERT, ModelFormat.TFLITE),
-        accelerationTarget = "GPU Delegate (Adreno 650) / CPU",
-    ),
     LLAMA_CPP(
         displayName = "llama.cpp",
         supportedFormats = listOf(ModelFormat.GGUF),
-        accelerationTarget = "ARMv8.2-A NEON + OpenCL",
+        accelerationTarget = "ARMv8.2-A NEON (dotprod+fp16) CPU",
+    ),
+    LITERT_LM(
+        displayName = "LiteRT-LM (Deferred)",
+        supportedFormats = listOf(ModelFormat.TASK_LITERT, ModelFormat.TFLITE),
+        accelerationTarget = "Future Backend — Not Active in v1",
     ),
 }
 
 enum class ModelFormat(val extension: String, val label: String) {
+    GGUF(".gguf", "GGUF Quantized Binary"),
     TASK_LITERT(".task", "LiteRT Task Bundle"),
     TFLITE(".tflite", "TFLite FlatBuffer"),
-    GGUF(".gguf", "GGUF Quantized Binary"),
 }
 
 enum class ModelFamily(val label: String) {
@@ -36,10 +36,20 @@ enum class QuantizationLevel(val label: String, val bitsPerWeight: Float) {
     Q8_0("Q8_0", 1.05f),
 }
 
+enum class ModelDownloadState(val label: String) {
+    NOT_DOWNLOADED("Not Installed"),
+    QUEUED("Queued"),
+    DOWNLOADING("Downloading"),
+    VERIFYING_SHA256("Verifying SHA-256"),
+    INSTALLED("Installed on Disk"),
+    CANCELLED("Cancelled"),
+    FAILED("Verification / Download Failed"),
+}
+
 enum class RamFitStatus(val label: String) {
-    OPTIMAL("Fits Physical RAM"),
+    OPTIMAL("Fits Available RAM"),
     TIGHT("Tight — Watch Background Apps"),
-    EXCEEDS_SAFE_BUDGET("Exceeds Safe 8 GB Budget"),
+    EXCEEDS_SAFE_BUDGET("Exceeds Physical RAM Limit"),
 }
 
 data class LocalModelSpec(
@@ -53,18 +63,42 @@ data class LocalModelSpec(
     val fileSizeGb: Float,
     val estimatedRamGb: Float,
     val contextWindow: Int,
-    val tpsEstimateMi10T: Float,
-    val isDownloaded: Boolean,
-    val isLoaded: Boolean,
-    val downloadProgress: Float = if (isDownloaded) 1f else 0f,
-    val sha256Short: String,
+    val tpsEstimateNote: String,
+    val downloadState: ModelDownloadState = ModelDownloadState.NOT_DOWNLOADED,
+    val isLoaded: Boolean = false,
+    val downloadUrl: String = "",
+    val expectedSha256: String = "",
+    val expectedBytes: Long = 0L,
+    val downloadedBytes: Long = 0L,
+    val localFilePath: String? = null,
+    val errorMessage: String? = null,
     val notes: String,
 ) {
-    fun evaluateRamFit(physicalRamGb: Float = 8.0f, osReservedGb: Float = 2.6f): RamFitStatus {
-        val availablePhysical = (physicalRamGb - osReservedGb).coerceAtLeast(1.0f)
+    val isInstalledOnDisk: Boolean
+        get() = downloadState == ModelDownloadState.INSTALLED && !localFilePath.isNullOrBlank()
+
+    val downloadProgress: Float
+        get() = when {
+            isInstalledOnDisk -> 1f
+            expectedBytes > 0L -> (downloadedBytes.toFloat() / expectedBytes.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
+
+    /**
+     * Evaluates fit strictly against real OS-reported available physical RAM and configured limit.
+     * Never includes virtual memory / zRAM swap as physical headroom.
+     */
+    fun evaluateRamFit(
+        availablePhysicalRamGb: Float,
+        maxModelRamMb: Int = 3800,
+        safetyMarginGb: Float = 0.75f,
+    ): RamFitStatus {
+        val modelMb = (estimatedRamGb * 1024f).toInt()
+        if (modelMb > maxModelRamMb) return RamFitStatus.EXCEEDS_SAFE_BUDGET
+        val usableHeadroom = (availablePhysicalRamGb - safetyMarginGb).coerceAtLeast(0.5f)
         return when {
-            estimatedRamGb <= availablePhysical - 1.0f -> RamFitStatus.OPTIMAL
-            estimatedRamGb <= availablePhysical -> RamFitStatus.TIGHT
+            estimatedRamGb <= usableHeadroom - 0.8f -> RamFitStatus.OPTIMAL
+            estimatedRamGb <= usableHeadroom -> RamFitStatus.TIGHT
             else -> RamFitStatus.EXCEEDS_SAFE_BUDGET
         }
     }
@@ -76,14 +110,21 @@ data class LocalModelSpec(
 
 data class RamBudget(
     val totalPhysicalMb: Int,
-    val virtualSwapMb: Int,
-    val osReservedMb: Int,
+    val availablePhysicalMb: Int,
+    val lowMemoryThresholdMb: Int,
+    val isLowMemory: Boolean,
     val modelLoadedMb: Int,
     val kvCacheMb: Int,
+    val maxModelRamMb: Int,
 ) {
-    val usedPhysicalMb: Int get() = osReservedMb + modelLoadedMb + kvCacheMb
-    val freePhysicalMb: Int get() = (totalPhysicalMb - usedPhysicalMb).coerceAtLeast(0)
-    val utilizationRatio: Float get() = (usedPhysicalMb.toFloat() / totalPhysicalMb.toFloat()).coerceIn(0f, 1f)
+    val osAndBackgroundMb: Int
+        get() = (totalPhysicalMb - availablePhysicalMb - modelLoadedMb - kvCacheMb).coerceAtLeast(0)
+
+    val usedPhysicalMb: Int
+        get() = (totalPhysicalMb - availablePhysicalMb).coerceIn(0, totalPhysicalMb)
+
+    val utilizationRatio: Float
+        get() = (usedPhysicalMb.toFloat() / totalPhysicalMb.toFloat().coerceAtLeast(1f)).coerceIn(0f, 1f)
 }
 
 data class HardwareProfile(
@@ -92,14 +133,16 @@ data class HardwareProfile(
     val gpu: String,
     val dsp: String,
     val physicalRamGb: Float,
-    val virtualRamGb: Float,
+    val availableRamGb: Float,
+    val lowMemoryThresholdMb: Int,
+    val isLowMemory: Boolean,
     val totalStorageGb: Float,
     val freeStorageGb: Float,
     val androidVersion: String,
-    val osSkin: String,
     val abi: String,
-    val cpuLoadPct: Int,
+    val processCpuElapsedMs: Long,
     val batteryTempC: Float,
+    val thermalStatusCode: Int,
     val thermalState: String,
     val telemetrySourceLabel: String,
     val isLiveAndroidProbe: Boolean,
@@ -110,4 +153,5 @@ data class InferenceMetricsSnapshot(
     val tokensPerSecond: Float,
     val ttftMs: Int,
     val memoryMb: Int,
+    val isSimulated: Boolean,
 )

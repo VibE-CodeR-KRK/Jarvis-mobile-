@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.ButtonDefaults
@@ -35,6 +34,7 @@ fun SettingsScreen(
     onSetOfflineOnly: (Boolean) -> Unit,
     onSetAutoUnloadMinutes: (Int) -> Unit,
     onSetContextWindow: (Int) -> Unit,
+    onSetMaxModelRamMb: (Int) -> Unit,
     onSetRequireAgentConfirm: (Boolean) -> Unit,
     onSetDarkTheme: (Boolean) -> Unit,
     onSetKvQuant: (String) -> Unit,
@@ -59,7 +59,7 @@ fun SettingsScreen(
                 HairlineCard {
                     ToggleRow(
                         title = "Enforce Offline-Only Mode",
-                        subtitle = "Block all outbound network inference fallbacks. Only local weights are permitted.",
+                        subtitle = "Blocks model downloads as well as any remote traffic. Local SAF .gguf import remains active.",
                         checked = state.offlineOnly,
                         onCheckedChange = onSetOfflineOnly,
                         testTag = "settings_offline_switch",
@@ -67,7 +67,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
                     ToggleRow(
                         title = "Confirm Sensitive Agent Actions",
-                        subtitle = "Always pause Accessibility workflows before sending messages or changing OS settings.",
+                        subtitle = "Always pause before launching apps or performing Accessibility actions.",
                         checked = state.requireAgentConfirmation,
                         onCheckedChange = onSetRequireAgentConfirm,
                         testTag = "settings_agent_confirm_switch",
@@ -85,11 +85,33 @@ fun SettingsScreen(
 
             item {
                 SectionHeader(
-                    title = "RAM & Context Tuning",
-                    subtitle = "Tailored for 8 GB physical RAM on Snapdragon 865",
+                    title = "RAM & Context Limits (Mi 10T Safe Caps)",
+                    subtitle = "Physical RAM only — virtual swap is excluded",
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 HairlineCard {
+                    Text(
+                        text = "Max Model Memory Limit",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(2560, 3200, 3800, 4400).forEach { limitMb ->
+                            FilterChip(
+                                selected = state.maxModelRamMb == limitMb,
+                                onClick = { onSetMaxModelRamMb(limitMb) },
+                                label = { Text("${"%.1f".format(limitMb / 1024f)}G") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
+                                modifier = Modifier.testTag("settings_ram_limit_$limitMb"),
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
                     Text(
                         text = "Auto-Unload Inactive Model",
                         style = MaterialTheme.typography.titleSmall,
@@ -166,7 +188,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Permanently purge all conversations and memory facts from Room SQLite on this device.",
+                        text = "Permanently purge all conversations, memory facts, and agent logs from Room SQLite.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import com.example.data.local.AgentAuditDao
+import com.example.data.local.AgentAuditEntity
 import com.example.data.local.ConversationDao
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MemoryFactDao
@@ -7,6 +9,10 @@ import com.example.data.local.MemoryFactEntity
 import com.example.data.local.MessageEntity
 import com.example.data.local.PreferenceDao
 import com.example.data.local.PreferenceEntity
+import com.example.domain.model.AgentActionLog
+import com.example.domain.model.AgentStep
+import com.example.domain.model.AgentStepStatus
+import com.example.domain.model.SensitivityLevel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.UUID
@@ -15,153 +21,92 @@ class MemoryRepository(
     private val conversationDao: ConversationDao,
     private val memoryFactDao: MemoryFactDao,
     private val preferenceDao: PreferenceDao,
+    private val agentAuditDao: AgentAuditDao,
 ) {
     val conversations: Flow<List<ConversationEntity>> = conversationDao.observeConversations()
     val memoryFacts: Flow<List<MemoryFactEntity>> = memoryFactDao.observeAllMemories()
     val preferencesMap: Flow<Map<String, String>> = preferenceDao.observePreferences()
         .map { list -> list.associate { it.key to it.value } }
 
+    val agentAudits: Flow<List<AgentActionLog>> = agentAuditDao.observeAll().map { rows ->
+        rows.map { entity ->
+            val steps = entity.stepsSummary
+                .split("\n")
+                .filter { it.isNotBlank() }
+                .map { line ->
+                    val parts = line.split("|")
+                    AgentStep(
+                        label = parts.getOrElse(0) { line },
+                        detail = parts.getOrElse(1) { "" },
+                        isDone = parts.getOrElse(2) { "false" }.toBooleanStrictOrNull() ?: false,
+                    )
+                }
+            AgentActionLog(
+                id = entity.id,
+                title = entity.title,
+                targetApp = entity.targetApp,
+                description = entity.description,
+                steps = steps,
+                status = runCatching { AgentStepStatus.valueOf(entity.status) }.getOrDefault(AgentStepStatus.COMPLETED),
+                sensitivity = runCatching { SensitivityLevel.valueOf(entity.sensitivity) }.getOrDefault(SensitivityLevel.READ_ONLY),
+                timestampLabel = formatRelativeTimestamp(entity.createdAt),
+                durationMs = entity.durationMs,
+                confirmationPrompt = entity.confirmationPrompt,
+            )
+        }
+    }
+
     fun observeMessages(conversationId: String): Flow<List<MessageEntity>> =
         conversationDao.observeMessagesForConversation(conversationId)
 
-    fun searchMessages(query: String): Flow<List<MessageEntity>> =
-        conversationDao.searchMessages(query)
+    fun searchMessages(query: String): Flow<List<MessageEntity>> {
+        val fts = sanitizeFtsQuery(query)
+        return conversationDao.searchMessagesFts(fts)
+    }
 
-    fun searchMemories(query: String): Flow<List<MemoryFactEntity>> =
-        if (query.isBlank()) memoryFactDao.observeAllMemories()
-        else memoryFactDao.searchMemories(query)
+    fun searchMemories(query: String): Flow<List<MemoryFactEntity>> {
+        val fts = sanitizeFtsQuery(query)
+        return if (fts.isBlank()) memoryFactDao.observeAllMemories()
+        else memoryFactDao.searchMemoriesFts(fts)
+    }
+
+    /**
+     * Retrieves relevant memory facts using Room FTS4 lexical match, falling back to pinned facts.
+     */
+    suspend fun retrieveRelevantMemories(prompt: String, limit: Int = 5): List<MemoryFactEntity> {
+        val ftsQuery = sanitizeFtsQuery(prompt)
+        val matched = if (ftsQuery.isNotBlank()) {
+            runCatching { memoryFactDao.queryRelevantMemoriesFts(ftsQuery, limit) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        if (matched.size >= limit) return matched.take(limit)
+        val pinned = memoryFactDao.getPinnedMemories(limit)
+        return (matched + pinned).distinctBy { it.id }.take(limit)
+    }
 
     suspend fun ensureSeeded() {
         val now = System.currentTimeMillis()
-        if (conversationDao.countConversations() == 0) {
-            val conv1Id = "conv-mi10t-quant"
-            val conv2Id = "conv-agent-check"
-            conversationDao.insertConversation(
-                ConversationEntity(
-                    id = conv1Id,
-                    title = "Mi 10T Quantization & RAM Budget",
-                    modelId = "qwen25-3b-q4km",
-                    createdAt = now - 3_600_000L,
-                    updatedAt = now - 1_800_000L,
-                    isPinned = true,
-                )
-            )
-            conversationDao.insertConversation(
-                ConversationEntity(
-                    id = conv2Id,
-                    title = "Screen Context & Accessibility Plan",
-                    modelId = "gemma2-2b-it-int4",
-                    createdAt = now - 7_200_000L,
-                    updatedAt = now - 5_400_000L,
-                    isPinned = false,
-                )
-            )
-
-            conversationDao.insertMessage(
-                MessageEntity(
-                    id = "msg-1",
-                    conversationId = conv1Id,
-                    role = "USER",
-                    content = "Which quantized model fits safely in 8 GB physical RAM on my Mi 10T without hitting swap?",
-                    modelName = "Qwen 2.5 3B Instruct",
-                    backendName = "llama.cpp",
-                    tokensPerSec = 0f,
-                    ttftMs = 0,
-                    tokenCount = 19,
-                    createdAt = now - 3_500_000L,
-                    isSimulatedRuntime = false,
-                )
-            )
-            conversationDao.insertMessage(
-                MessageEntity(
-                    id = "msg-2",
-                    conversationId = conv1Id,
-                    role = "ASSISTANT",
-                    content = "[Prototype Sample — Qwen 2.5 3B Q4_K_M via llama.cpp]\n\n" +
-                        "With MIUI + Android 12 reserving ~2.6 GB, your Mi 10T has ~5.4 GB of clean physical RAM headroom. " +
-                        "Qwen 2.5 3B Q4_K_M uses ~2.45 GB including a 4096-token KV cache, leaving ~2.9 GB free so MIUI won't thrash zRAM swap.\n\n" +
-                        "For Adreno 650 GPU acceleration, Gemma 2 2B IT INT4 (.task) via LiteRT-LM is also optimal at ~1.95 GB.",
-                    modelName = "Qwen 2.5 3B Instruct",
-                    backendName = "llama.cpp",
-                    tokensPerSec = 18.4f,
-                    ttftMs = 270,
-                    tokenCount = 74,
-                    createdAt = now - 3_490_000L,
-                    isSimulatedRuntime = true,
-                )
-            )
-            conversationDao.insertMessage(
-                MessageEntity(
-                    id = "msg-3",
-                    conversationId = conv2Id,
-                    role = "USER",
-                    content = "How will JARVIS inspect my screen without sending frames to a server?",
-                    modelName = "Gemma 2 2B IT",
-                    backendName = "LiteRT-LM",
-                    tokensPerSec = 0f,
-                    ttftMs = 0,
-                    tokenCount = 14,
-                    createdAt = now - 7_100_000L,
-                    isSimulatedRuntime = false,
-                )
-            )
-            conversationDao.insertMessage(
-                MessageEntity(
-                    id = "msg-4",
-                    conversationId = conv2Id,
-                    role = "ASSISTANT",
-                    content = "[Prototype Sample — Gemma 2 2B IT via LiteRT-LM]\n\n" +
-                        "Screen Intelligence uses Android's explicit MediaProjection permission with a visible Foreground Service indicator. " +
-                        "Captured frames stay in volatile RAM, pass through local UI/OCR extraction, and feed directly into the loaded local model.",
-                    modelName = "Gemma 2 2B IT",
-                    backendName = "LiteRT-LM",
-                    tokensPerSec = 23.1f,
-                    ttftMs = 190,
-                    tokenCount = 46,
-                    createdAt = now - 7_090_000L,
-                    isSimulatedRuntime = true,
-                )
-            )
-        }
-
         if (memoryFactDao.countMemories() == 0) {
             memoryFactDao.insertAll(
                 listOf(
                     MemoryFactEntity(
-                        id = "mem-1",
+                        id = "mem-device-policy",
                         category = "CONTEXT",
-                        keyLabel = "Primary Test Device",
-                        content = "Xiaomi Mi 10T · Snapdragon 865 · 8 GB physical RAM (+5 GB virtual) · Android 12 MIUI.",
-                        sourceConversationId = "conv-mi10t-quant",
-                        createdAt = now - 3_400_000L,
-                        isPinned = true,
-                    ),
-                    MemoryFactEntity(
-                        id = "mem-2",
-                        category = "PREFERENCE",
-                        keyLabel = "Inference Policy",
-                        content = "Local-first execution only. Never fall back silently to remote cloud endpoints.",
+                        keyLabel = "Hardware Constraints",
+                        content = "Primary target: Xiaomi Mi 10T (Snapdragon 865, 8 GB physical LPDDR5 RAM, Android 12). Exclude virtual swap from RAM budgets.",
                         sourceConversationId = null,
-                        createdAt = now - 3_000_000L,
+                        createdAt = now - 60_000L,
                         isPinned = true,
                     ),
                     MemoryFactEntity(
-                        id = "mem-3",
-                        category = "WORKFLOW",
-                        keyLabel = "Agent Guardrail",
-                        content = "Require explicit confirmation sheet before AccessibilityService sends messages or modifies system toggles.",
-                        sourceConversationId = "conv-agent-check",
-                        createdAt = now - 2_400_000L,
-                        isPinned = false,
-                    ),
-                    MemoryFactEntity(
-                        id = "mem-4",
-                        category = "FACT",
-                        keyLabel = "Runtime Formats",
-                        content = "LiteRT-LM loads .task/.tflite bundles; llama.cpp loads .gguf weights. Keep separate catalogs.",
-                        sourceConversationId = "conv-mi10t-quant",
-                        createdAt = now - 1_200_000L,
-                        isPinned = false,
+                        id = "mem-offline-policy",
+                        category = "PREFERENCE",
+                        keyLabel = "Local-First Rule",
+                        content = "Do not use remote cloud inference or cloud speech APIs. Require explicit user confirmation for sensitive agent actions.",
+                        sourceConversationId = null,
+                        createdAt = now - 30_000L,
+                        isPinned = true,
                     ),
                 )
             )
@@ -176,6 +121,7 @@ class MemoryRepository(
                     PreferenceEntity(PREF_REQUIRE_AGENT_CONFIRM, "true"),
                     PreferenceEntity(PREF_DARK_THEME, "true"),
                     PreferenceEntity(PREF_KV_QUANT, "Q8_0"),
+                    PreferenceEntity(PREF_MAX_MODEL_RAM_MB, "3800"),
                 )
             )
         }
@@ -253,9 +199,32 @@ class MemoryRepository(
         conversationDao.deleteConversationById(id)
     }
 
+    suspend fun recordAgentAudit(log: AgentActionLog) {
+        val serializedSteps = log.steps.joinToString("\n") { "${it.label}|${it.detail}|${it.isDone}" }
+        agentAuditDao.upsert(
+            AgentAuditEntity(
+                id = log.id,
+                title = log.title,
+                targetApp = log.targetApp,
+                description = log.description,
+                stepsSummary = serializedSteps,
+                status = log.status.name,
+                sensitivity = log.sensitivity.name,
+                confirmationPrompt = log.confirmationPrompt,
+                durationMs = log.durationMs,
+                createdAt = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    suspend fun updateAgentAuditStatus(id: String, status: AgentStepStatus, durationMs: Int? = null) {
+        agentAuditDao.updateStatus(id, status.name, durationMs)
+    }
+
     suspend fun clearAllUserMemory() {
         conversationDao.deleteAllConversations()
         memoryFactDao.deleteAllMemories()
+        agentAuditDao.deleteAll()
     }
 
     suspend fun setPreference(key: String, value: String) {
@@ -269,5 +238,31 @@ class MemoryRepository(
         const val PREF_REQUIRE_AGENT_CONFIRM = "require_agent_confirm"
         const val PREF_DARK_THEME = "dark_theme"
         const val PREF_KV_QUANT = "kv_quant"
+        const val PREF_MAX_MODEL_RAM_MB = "max_model_ram_mb"
+
+        fun formatRelativeTimestamp(createdAt: Long): String {
+            return runCatching {
+                android.text.format.DateUtils.getRelativeTimeSpanString(createdAt).toString()
+            }.getOrElse {
+                val deltaSec = ((System.currentTimeMillis() - createdAt) / 1000L).coerceAtLeast(0L)
+                when {
+                    deltaSec < 60L -> "Just now"
+                    deltaSec < 3600L -> "${deltaSec / 60L}m ago"
+                    else -> "${deltaSec / 3600L}h ago"
+                }
+            }
+        }
+
+        fun sanitizeFtsQuery(raw: String): String {
+            val tokens = raw
+                .lowercase()
+                .replace(Regex("[^a-z0-9_\\s]"), " ")
+                .trim()
+                .split(Regex("\\s+"))
+                .filter { it.length >= 2 }
+                .distinct()
+                .take(6)
+            return if (tokens.isEmpty()) "" else tokens.joinToString(" OR ") { "${it}*" }
+        }
     }
 }

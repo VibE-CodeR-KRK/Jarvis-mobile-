@@ -35,6 +35,7 @@ import com.example.ui.JarvisUiState
 import com.example.ui.components.HairlineCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TelemetryPill
+import com.example.ui.theme.CautionAmber
 import com.example.ui.theme.NominalGreen
 
 @Composable
@@ -47,7 +48,7 @@ fun SystemHubScreen(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val activePermissions = state.permissions.count { it.status == PermissionStatus.GRANTED_SIMULATED }
+    val activePermissions = state.permissions.count { it.status == PermissionStatus.GRANTED }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -68,21 +69,21 @@ fun SystemHubScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = state.hardwareProfile.deviceName,
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "${state.hardwareProfile.physicalRamGb} GB RAM (+${state.hardwareProfile.virtualRamGb} GB swap) · ${state.hardwareProfile.abi}",
+                            text = "${"%.2f".format(state.hardwareProfile.availableRamGb)} / ${"%.1f".format(state.hardwareProfile.physicalRamGb)} GB physical RAM free · ${state.hardwareProfile.abi}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     TelemetryPill(
                         label = if (state.offlineOnly) "AIR-GAPPED" else "LOCAL",
-                        accentColor = NominalGreen,
+                        accentColor = if (state.offlineOnly) NominalGreen else CautionAmber,
                     )
                 }
             }
@@ -93,35 +94,35 @@ fun SystemHubScreen(
                 SystemDirectoryRow(
                     icon = Icons.Outlined.Mic,
                     title = "Voice Assistant",
-                    summary = "${state.voiceState.selectedSttEngine.label} · ${if (state.voiceState.wakeWordEnabled) "Wake-word on" else "Push-to-Talk"}",
+                    summary = "${state.voiceState.selectedSttEngine.label} · ${state.voiceState.ttsVoiceLabel}",
                     onClick = onOpenVoice,
                     testTag = "system_nav_voice",
                 )
                 SystemDirectoryRow(
                     icon = Icons.Outlined.Psychology,
                     title = "Memory Manager",
-                    summary = "${state.memoryFacts.size} facts · ${state.conversations.size} threads in Room SQLite",
+                    summary = "${state.memoryFacts.size} facts · ${state.conversations.size} threads in Room FTS4",
                     onClick = onOpenMemory,
                     testTag = "system_nav_memory",
                 )
                 SystemDirectoryRow(
                     icon = Icons.Outlined.Shield,
                     title = "Permissions Dashboard",
-                    summary = "$activePermissions of ${state.permissions.size} capability scopes active",
+                    summary = "$activePermissions of ${state.permissions.size} OS permissions active",
                     onClick = onOpenPermissions,
                     testTag = "system_nav_permissions",
                 )
                 SystemDirectoryRow(
                     icon = Icons.Outlined.Speed,
                     title = "Device Performance Monitor",
-                    summary = "Snapdragon 865 · ${state.hardwareProfile.batteryTempC}°C · ${"%.1f".format(state.hardwareProfile.freeStorageGb)} GB free",
+                    summary = "${state.hardwareProfile.thermalState} · ${"%.1f".format(state.hardwareProfile.freeStorageGb)} GB free",
                     onClick = onOpenMonitor,
                     testTag = "system_nav_monitor",
                 )
                 SystemDirectoryRow(
                     icon = Icons.Outlined.Settings,
                     title = "Settings & Runtime Policy",
-                    summary = "Context ${state.contextWindow} · Auto-unload ${state.autoUnloadMinutes}m · KV ${state.kvQuant}",
+                    summary = "Max RAM ${state.maxModelRamMb} MB · Ctx ${state.contextWindow} · Unload ${state.autoUnloadMinutes}m",
                     onClick = onOpenSettings,
                     testTag = "system_nav_settings",
                 )

@@ -1,0 +1,504 @@
+package com.example.data.repository
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.core.content.ContextCompat
+import com.example.data.download.DownloadOutcome
+import com.example.data.download.ModelDownloadService
+import com.example.data.download.ResumableModelDownloader
+import com.example.data.local.InstalledModelDao
+import com.example.data.local.InstalledModelEntity
+import com.example.domain.model.LocalModelSpec
+import com.example.domain.model.ModelDownloadState
+import com.example.domain.model.ModelFamily
+import com.example.domain.model.ModelFormat
+import com.example.domain.model.QuantizationLevel
+import com.example.domain.model.RuntimeBackend
+import com.example.runtime.SystemTelemetryReader
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+sealed interface DownloadPreflightResult {
+    data object Ready : DownloadPreflightResult
+    data class BlockedOfflineMode(val reason: String) : DownloadPreflightResult
+    data class InsufficientStorage(val requiredBytes: Long, val availableBytes: Long) : DownloadPreflightResult
+    data class InvalidMetadata(val reason: String) : DownloadPreflightResult
+}
+
+class ModelStorageRepository(
+    private val context: Context,
+    private val installedModelDao: InstalledModelDao,
+    private val telemetryProvider: SystemTelemetryReader,
+    private val downloader: ResumableModelDownloader = ResumableModelDownloader(),
+) {
+
+    private val modelsDir: File
+        get() = File(context.filesDir, "models").apply { mkdirs() }
+
+    val models: Flow<List<LocalModelSpec>> = installedModelDao.observeAll().map { entities ->
+        entities.map { it.toDomain() }
+    }
+
+    suspend fun ensureCatalogSeededAndReconciled() = withContext(Dispatchers.IO) {
+        if (installedModelDao.count() == 0) {
+            val now = System.currentTimeMillis()
+            installedModelDao.upsertAll(
+                JarvisSampleCatalog.initialModels().map { it.toEntity(now) }
+            )
+        } else {
+            val current = installedModelDao.getAllSnapshot()
+            val now = System.currentTimeMillis()
+            current.forEach { entity ->
+                if (entity.downloadState == ModelDownloadState.INSTALLED.name) {
+                    val path = entity.localFilePath
+                    val file = path?.let { File(it) }
+                    val validSize = file != null && (entity.expectedBytes <= 0L || file.length() == entity.expectedBytes)
+                    val validGguf = file != null && (
+                        entity.format != ModelFormat.GGUF.name ||
+                            com.example.runtime.GgufHeaderReader.validateForLlamaCpp(file).isSuccess
+                        )
+                    if (path.isNullOrBlank() || path.endsWith(".part", ignoreCase = true) ||
+                        file == null || !file.exists() || !validSize || !validGguf
+                    ) {
+                        installedModelDao.updateDownloadProgress(
+                            id = entity.id,
+                            downloadedBytes = 0L,
+                            expectedBytes = entity.expectedBytes,
+                            state = ModelDownloadState.NOT_DOWNLOADED.name,
+                            partialPath = null,
+                            errorMessage = "Installed weights failed startup integrity check.",
+                            updatedAt = now,
+                        )
+                    }
+                } else if (entity.downloadState == ModelDownloadState.DOWNLOADING.name ||
+                    entity.downloadState == ModelDownloadState.VERIFYING_SHA256.name
+                ) {
+                    val partialBytes = entity.partialFilePath?.let { File(it).takeIf(File::exists)?.length() } ?: 0L
+                    installedModelDao.updateDownloadProgress(
+                        id = entity.id,
+                        downloadedBytes = partialBytes,
+                        expectedBytes = entity.expectedBytes,
+                        state = ModelDownloadState.CANCELLED.name,
+                        partialPath = entity.partialFilePath,
+                        errorMessage = "Previous download interrupted; resume available.",
+                        updatedAt = now,
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun configureVerifiedSourceAndStartDownload(
+        modelId: String,
+        downloadUrl: String,
+        expectedSha256: String,
+        expectedBytes: Long,
+        offlineOnly: Boolean,
+    ): DownloadPreflightResult {
+        val existing = installedModelDao.getById(modelId)
+            ?: return DownloadPreflightResult.InvalidMetadata("Unknown model id: $modelId")
+
+        val updated = existing.copy(
+            downloadUrl = downloadUrl.trim(),
+            expectedSha256 = expectedSha256.trim().lowercase(),
+            expectedBytes = expectedBytes.coerceAtLeast(0L),
+            updatedAt = System.currentTimeMillis(),
+        )
+        installedModelDao.upsert(updated)
+        return startDownload(updated.toDomain(), offlineOnly)
+    }
+
+    suspend fun registerCustomDownloadAndStart(
+        displayName: String,
+        quantization: QuantizationLevel,
+        estimatedRamGb: Float,
+        contextWindow: Int,
+        downloadUrl: String,
+        expectedSha256: String,
+        expectedBytes: Long,
+        offlineOnly: Boolean,
+    ): DownloadPreflightResult {
+        val id = "custom-${UUID.randomUUID().toString().take(8)}"
+        val entity = InstalledModelEntity(
+            id = id,
+            displayName = displayName.trim().ifBlank { "Custom GGUF Model" },
+            family = ModelFamily.QWEN.name,
+            parameterCount = "Custom",
+            quantization = quantization.name,
+            format = ModelFormat.GGUF.name,
+            compatibleBackend = RuntimeBackend.LLAMA_CPP.name,
+            fileSizeGb = if (expectedBytes > 0L) expectedBytes / (1024f * 1024f * 1024f) else estimatedRamGb,
+            estimatedRamGb = estimatedRamGb,
+            contextWindow = contextWindow,
+            downloadUrl = downloadUrl.trim(),
+            localFilePath = null,
+            partialFilePath = null,
+            expectedSha256 = expectedSha256.trim().lowercase(),
+            verifiedSha256 = null,
+            expectedBytes = expectedBytes.coerceAtLeast(0L),
+            downloadedBytes = 0L,
+            downloadState = ModelDownloadState.NOT_DOWNLOADED.name,
+            errorMessage = null,
+            notes = "User-configured GGUF model stored in app-private storage.",
+            updatedAt = System.currentTimeMillis(),
+        )
+        installedModelDao.upsert(entity)
+        return startDownload(entity.toDomain(), offlineOnly)
+    }
+
+    suspend fun startDownload(spec: LocalModelSpec, offlineOnly: Boolean): DownloadPreflightResult {
+        val preflight = checkPreflight(spec, offlineOnly)
+        if (preflight != DownloadPreflightResult.Ready) return preflight
+
+        val safeId = sanitizeModelId(spec.id)
+        val partialFile = confinedModelFile("$safeId.part")
+        installedModelDao.updateDownloadProgress(
+            id = spec.id,
+            downloadedBytes = if (partialFile.exists()) partialFile.length() else 0L,
+            expectedBytes = spec.expectedBytes,
+            state = ModelDownloadState.QUEUED.name,
+            partialPath = partialFile.absolutePath,
+            errorMessage = null,
+            updatedAt = System.currentTimeMillis(),
+        )
+        ContextCompat.startForegroundService(context, ModelDownloadService.startIntent(context, spec.id))
+        return DownloadPreflightResult.Ready
+    }
+
+    fun checkPreflight(spec: LocalModelSpec, offlineOnly: Boolean): DownloadPreflightResult {
+        if (offlineOnly) {
+            return DownloadPreflightResult.BlockedOfflineMode(
+                "Offline-Only Mode is enforced. Disable Offline-Only in Settings or import a local GGUF file."
+            )
+        }
+        if (!spec.downloadUrl.startsWith("https://")) {
+            return DownloadPreflightResult.InvalidMetadata(
+                "A verified HTTPS download URL is required (no hardcoded unverified mirror URLs)."
+            )
+        }
+        val sha = spec.expectedSha256.trim().lowercase()
+        if (sha.length != 64 || !sha.all { it in '0'..'9' || it in 'a'..'f' }) {
+            return DownloadPreflightResult.InvalidMetadata(
+                "A 64-character SHA-256 checksum is required before downloading."
+            )
+        }
+        val requiredBytes = (if (spec.expectedBytes > 0L) spec.expectedBytes else (spec.fileSizeGb * 1024f * 1024f * 1024f).toLong())
+        val safetyMarginBytes = 1_073_741_824L // 1 GiB minimum free margin for SQLite + Android stability
+        val availableBytes = telemetryProvider.readFreeStorageBytes()
+        if (availableBytes > 0L && availableBytes < requiredBytes + safetyMarginBytes) {
+            return DownloadPreflightResult.InsufficientStorage(
+                requiredBytes = requiredBytes + safetyMarginBytes,
+                availableBytes = availableBytes,
+            )
+        }
+        return DownloadPreflightResult.Ready
+    }
+
+    suspend fun executeForegroundDownload(
+        modelId: String,
+        onNotifyProgress: (text: String, progressPct: Int) -> Unit,
+    ) = withContext(Dispatchers.IO) {
+        val entity = installedModelDao.getById(modelId) ?: return@withContext
+        val safeId = sanitizeModelId(entity.id)
+        val partialFile = confinedModelFile("$safeId.part")
+        val destFile = confinedModelFile("$safeId${ModelFormat.valueOf(entity.format).extension}")
+
+        installedModelDao.updateDownloadProgress(
+            id = entity.id,
+            downloadedBytes = if (partialFile.exists()) partialFile.length() else 0L,
+            expectedBytes = entity.expectedBytes,
+            state = ModelDownloadState.DOWNLOADING.name,
+            partialPath = partialFile.absolutePath,
+            errorMessage = null,
+            updatedAt = System.currentTimeMillis(),
+        )
+
+        try {
+            val outcome = downloader.downloadAndVerify(
+                url = entity.downloadUrl,
+                partialFile = partialFile,
+                destinationFile = destFile,
+                expectedSha256 = entity.expectedSha256,
+                expectedBytesHint = entity.expectedBytes,
+                requireGgufMagic = entity.format == ModelFormat.GGUF.name,
+                onProgress = { downloaded, total ->
+                    val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                    installedModelDao.updateDownloadProgress(
+                        id = entity.id,
+                        downloadedBytes = downloaded,
+                        expectedBytes = total,
+                        state = ModelDownloadState.DOWNLOADING.name,
+                        partialPath = partialFile.absolutePath,
+                        errorMessage = null,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                    onNotifyProgress("${entity.displayName} ($pct%)", pct)
+                },
+            )
+
+            when (outcome) {
+                is DownloadOutcome.Verified -> {
+                    installedModelDao.markInstalled(
+                        id = entity.id,
+                        localFilePath = outcome.finalFile.absolutePath,
+                        verifiedSha256 = outcome.sha256Hex,
+                        totalBytes = outcome.totalBytes,
+                        state = ModelDownloadState.INSTALLED.name,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
+
+                is DownloadOutcome.Failed -> {
+                    installedModelDao.updateDownloadProgress(
+                        id = entity.id,
+                        downloadedBytes = if (partialFile.exists()) partialFile.length() else 0L,
+                        expectedBytes = entity.expectedBytes,
+                        state = ModelDownloadState.FAILED.name,
+                        partialPath = if (partialFile.exists()) partialFile.absolutePath else null,
+                        errorMessage = outcome.reason,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                }
+
+                DownloadOutcome.Cancelled -> markCancelled(entity.id)
+            }
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            markCancelled(entity.id)
+        }
+    }
+
+    suspend fun markCancelled(modelId: String) {
+        val entity = installedModelDao.getById(modelId) ?: return
+        val partialBytes = entity.partialFilePath?.let { File(it).takeIf(File::exists)?.length() } ?: 0L
+        installedModelDao.updateDownloadProgress(
+            id = modelId,
+            downloadedBytes = partialBytes,
+            expectedBytes = entity.expectedBytes,
+            state = ModelDownloadState.CANCELLED.name,
+            partialPath = entity.partialFilePath,
+            errorMessage = "Download paused/cancelled; partial bytes retained for resume.",
+            updatedAt = System.currentTimeMillis(),
+        )
+    }
+
+    fun requestCancelDownload(modelId: String) {
+        context.startService(ModelDownloadService.cancelIntent(context, modelId))
+    }
+
+    fun cancelAllActiveDownloads() {
+        context.startService(ModelDownloadService.cancelAllIntent(context))
+    }
+
+    /**
+     * Imports a user-selected local .gguf file via SAF (OpenDocument) into app-private storage,
+     * validates storage headroom, GGUF header/architecture compatibility, and computes SHA-256
+     * before promoting from a staging .part file to final .gguf.
+     */
+    suspend fun importLocalGgufFile(uri: Uri): Result<LocalModelSpec> = withContext(Dispatchers.IO) {
+        runCatching {
+            val metadata = resolveDisplayNameAndSize(uri)
+            val fileName = metadata.first ?: "imported_model.gguf"
+            val declaredSize = metadata.second
+            require(fileName.endsWith(".gguf", ignoreCase = true)) {
+                "Only .gguf model files are supported for llama.cpp local import."
+            }
+
+            if (declaredSize > 0L) {
+                val safetyMarginBytes = 1_073_741_824L
+                val availableBytes = telemetryProvider.readFreeStorageBytes()
+                require(availableBytes <= 0L || availableBytes >= declaredSize + safetyMarginBytes) {
+                    "Insufficient storage to import ${fileName}: need at least 1 GB free margin beyond model size."
+                }
+            }
+
+            val id = "local-${UUID.randomUUID().toString().take(8)}"
+            val stagingFile = confinedModelFile("$id.import.part")
+            val destFile = confinedModelFile("$id.gguf")
+
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(stagingFile).use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                        output.flush()
+                    }
+                } ?: error("Unable to open selected file URI.")
+
+                require(stagingFile.length() >= 24L) {
+                    "Selected file is empty or truncated."
+                }
+                if (declaredSize > 0L) {
+                    require(stagingFile.length() == declaredSize) {
+                        "Copied byte count (${stagingFile.length()}) did not match source size ($declaredSize)."
+                    }
+                }
+
+                // Validate GGUF header & supported llama.cpp architecture before promoting out of staging
+                val ggufMeta = com.example.runtime.GgufHeaderReader.validateForLlamaCpp(
+                    file = stagingFile,
+                    allowStagingFile = true,
+                ).getOrThrow()
+
+                val sha256 = ResumableModelDownloader.computeSha256(stagingFile)
+                val totalBytes = stagingFile.length()
+                if (destFile.exists()) destFile.delete()
+                if (!stagingFile.renameTo(destFile)) {
+                    stagingFile.copyTo(destFile, overwrite = true)
+                    stagingFile.delete()
+                }
+
+                val fileSizeGb = totalBytes / (1024f * 1024f * 1024f)
+                val estimatedRamGb = (fileSizeGb * 1.25f).coerceAtLeast(0.5f)
+                val resolvedFamily = mapArchitectureToFamily(ggufMeta.architecture)
+                val resolvedCtx = ggufMeta.contextLength?.coerceIn(512, 32768) ?: 4096
+
+                val entity = InstalledModelEntity(
+                    id = id,
+                    displayName = ggufMeta.modelName?.takeIf { it.isNotBlank() } ?: fileName.removeSuffix(".gguf"),
+                    family = resolvedFamily.name,
+                    parameterCount = ggufMeta.architecture?.uppercase() ?: "GGUF",
+                    quantization = QuantizationLevel.Q4_K_M.name,
+                    format = ModelFormat.GGUF.name,
+                    compatibleBackend = RuntimeBackend.LLAMA_CPP.name,
+                    fileSizeGb = fileSizeGb,
+                    estimatedRamGb = estimatedRamGb,
+                    contextWindow = resolvedCtx,
+                    downloadUrl = "",
+                    localFilePath = destFile.absolutePath,
+                    partialFilePath = null,
+                    expectedSha256 = sha256,
+                    verifiedSha256 = sha256,
+                    expectedBytes = totalBytes,
+                    downloadedBytes = totalBytes,
+                    downloadState = ModelDownloadState.INSTALLED.name,
+                    errorMessage = null,
+                    notes = "Imported via SAF · arch=${ggufMeta.architecture} · ctx=$resolvedCtx",
+                    updatedAt = System.currentTimeMillis(),
+                )
+                installedModelDao.upsert(entity)
+                entity.toDomain()
+            } catch (t: Throwable) {
+                stagingFile.delete()
+                destFile.delete()
+                throw t
+            }
+        }
+    }
+
+    suspend fun deleteInstalledModelFiles(modelId: String) = withContext(Dispatchers.IO) {
+        val entity = installedModelDao.getById(modelId) ?: return@withContext
+        entity.localFilePath?.let { File(it).takeIf(File::exists)?.delete() }
+        entity.partialFilePath?.let { File(it).takeIf(File::exists)?.delete() }
+        if (modelId.startsWith("custom-") || modelId.startsWith("local-")) {
+            installedModelDao.deleteById(modelId)
+        } else {
+            installedModelDao.updateDownloadProgress(
+                id = modelId,
+                downloadedBytes = 0L,
+                expectedBytes = entity.expectedBytes,
+                state = ModelDownloadState.NOT_DOWNLOADED.name,
+                partialPath = null,
+                errorMessage = null,
+                updatedAt = System.currentTimeMillis(),
+            )
+        }
+    }
+
+    private fun sanitizeModelId(modelId: String): String {
+        val cleaned = modelId.trim()
+        require(cleaned.isNotEmpty() && cleaned.matches(Regex("^[a-zA-Z0-9._-]+$"))) {
+            "Invalid model identifier: $modelId"
+        }
+        return cleaned
+    }
+
+    private fun confinedModelFile(filename: String): File {
+        val baseDir = modelsDir.canonicalFile
+        val target = File(baseDir, filename).canonicalFile
+        require(target.path.startsWith(baseDir.path + File.separator)) {
+            "Path escapes app-private models directory."
+        }
+        return target
+    }
+
+    private fun mapArchitectureToFamily(arch: String?): ModelFamily {
+        val lower = arch?.lowercase().orEmpty()
+        return when {
+            lower.startsWith("phi") -> ModelFamily.PHI
+            lower.startsWith("gemma") -> ModelFamily.GEMMA
+            else -> ModelFamily.QWEN
+        }
+    }
+
+    private fun resolveDisplayNameAndSize(uri: Uri): Pair<String?, Long> {
+        return context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                val name = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) cursor.getString(nameIdx) else null
+                val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else -1L
+                name to size
+            } else {
+                null to -1L
+            }
+        } ?: (null to -1L)
+    }
+}
+
+private fun InstalledModelEntity.toDomain(): LocalModelSpec = LocalModelSpec(
+    id = id,
+    displayName = displayName,
+    family = runCatching { ModelFamily.valueOf(family) }.getOrDefault(ModelFamily.QWEN),
+    parameterCount = parameterCount,
+    quantization = runCatching { QuantizationLevel.valueOf(quantization) }.getOrDefault(QuantizationLevel.Q4_K_M),
+    format = runCatching { ModelFormat.valueOf(format) }.getOrDefault(ModelFormat.GGUF),
+    compatibleBackend = runCatching { RuntimeBackend.valueOf(compatibleBackend) }.getOrDefault(RuntimeBackend.LLAMA_CPP),
+    fileSizeGb = fileSizeGb,
+    estimatedRamGb = estimatedRamGb,
+    contextWindow = contextWindow,
+    tpsEstimateNote = "Measured on-device during inference",
+    downloadState = runCatching { ModelDownloadState.valueOf(downloadState) }.getOrDefault(ModelDownloadState.NOT_DOWNLOADED),
+    isLoaded = false,
+    downloadUrl = downloadUrl,
+    expectedSha256 = verifiedSha256 ?: expectedSha256,
+    expectedBytes = expectedBytes,
+    downloadedBytes = downloadedBytes,
+    localFilePath = localFilePath,
+    errorMessage = errorMessage,
+    notes = notes,
+)
+
+private fun LocalModelSpec.toEntity(now: Long): InstalledModelEntity = InstalledModelEntity(
+    id = id,
+    displayName = displayName,
+    family = family.name,
+    parameterCount = parameterCount,
+    quantization = quantization.name,
+    format = format.name,
+    compatibleBackend = compatibleBackend.name,
+    fileSizeGb = fileSizeGb,
+    estimatedRamGb = estimatedRamGb,
+    contextWindow = contextWindow,
+    downloadUrl = downloadUrl,
+    localFilePath = localFilePath,
+    partialFilePath = null,
+    expectedSha256 = expectedSha256,
+    verifiedSha256 = null,
+    expectedBytes = expectedBytes,
+    downloadedBytes = downloadedBytes,
+    downloadState = downloadState.name,
+    errorMessage = errorMessage,
+    notes = notes,
+    updatedAt = now,
+)

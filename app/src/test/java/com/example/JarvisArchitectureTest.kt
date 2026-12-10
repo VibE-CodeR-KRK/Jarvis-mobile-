@@ -1,5 +1,8 @@
 package com.example
 
+import android.content.ComponentCallbacks2
+import com.example.data.local.AgentAuditDao
+import com.example.data.local.AgentAuditEntity
 import com.example.data.local.ConversationDao
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MemoryFactDao
@@ -9,100 +12,149 @@ import com.example.data.local.PreferenceDao
 import com.example.data.local.PreferenceEntity
 import com.example.data.repository.JarvisSampleCatalog
 import com.example.data.repository.MemoryRepository
+import com.example.domain.model.AgentActionLog
+import com.example.domain.model.AgentStep
+import com.example.domain.model.AgentStepStatus
+import com.example.domain.model.RamBudget
 import com.example.domain.model.RamFitStatus
 import com.example.domain.model.RuntimeBackend
-import com.example.runtime.ModelLoadResult
-import com.example.runtime.SimulatedLocalInferenceAdapter
+import com.example.domain.model.SensitivityLevel
+import com.example.runtime.MemoryPressureLevel
+import com.example.runtime.MemoryPressureObserver
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JarvisArchitectureTest {
 
     @Test
-    fun `mi10t 8gb ram fit classifies 3b optimal and 7b exceeds`() {
+    fun `mi10t physical ram budget classifies 1_5b optimal 3b tight-or-optimal and 7b exceeds`() {
         val models = JarvisSampleCatalog.initialModels()
+        val qwen15b = models.first { it.id == "qwen25-1.5b-q4km" }
         val qwen3b = models.first { it.id == "qwen25-3b-q4km" }
         val qwen7b = models.first { it.id == "qwen25-7b-q4km" }
 
-        assertEquals(RamFitStatus.OPTIMAL, qwen3b.evaluateRamFit(physicalRamGb = 8.0f, osReservedGb = 2.6f))
-        assertEquals(RamFitStatus.EXCEEDS_SAFE_BUDGET, qwen7b.evaluateRamFit(physicalRamGb = 8.0f, osReservedGb = 2.6f))
+        // Available physical RAM = 4.6 GB (excluding virtual swap), cap = 3800 MB
+        assertEquals(RamFitStatus.OPTIMAL, qwen15b.evaluateRamFit(availablePhysicalRamGb = 4.6f, maxModelRamMb = 3800))
+        assertEquals(RamFitStatus.OPTIMAL, qwen3b.evaluateRamFit(availablePhysicalRamGb = 4.6f, maxModelRamMb = 3800))
+        assertEquals(RamFitStatus.EXCEEDS_SAFE_BUDGET, qwen7b.evaluateRamFit(availablePhysicalRamGb = 4.6f, maxModelRamMb = 3800))
+
+        // Under tighter MIUI physical RAM (3.2 GB free), 3B becomes TIGHT or EXCEEDS
+        assertEquals(RamFitStatus.TIGHT, qwen3b.evaluateRamFit(availablePhysicalRamGb = 3.4f, maxModelRamMb = 3800))
+        assertEquals(RamFitStatus.EXCEEDS_SAFE_BUDGET, qwen3b.evaluateRamFit(availablePhysicalRamGb = 2.5f, maxModelRamMb = 3800))
     }
 
     @Test
-    fun `runtime adapter rejects incompatible model formats`() = runTest {
+    fun `ram budget excludes virtual swap and clamps os plus background memory`() {
+        val budget = RamBudget(
+            totalPhysicalMb = 7680,
+            availablePhysicalMb = 3200,
+            lowMemoryThresholdMb = 256,
+            isLowMemory = false,
+            modelLoadedMb = 1484,
+            kvCacheMb = 280,
+            maxModelRamMb = 3800,
+        )
+        assertEquals(4480, budget.usedPhysicalMb)
+        assertEquals(7680 - 3200 - 1484 - 280, budget.osAndBackgroundMb)
+        assertTrue(budget.utilizationRatio in 0.5f..0.6f)
+    }
+
+    @Test
+    fun `catalog contains zero fabricated download urls checksums or installed flags`() {
         val models = JarvisSampleCatalog.initialModels()
-        val ggufModel = models.first { it.id == "qwen25-3b-q4km" }
-        val liteRtTaskModel = models.first { it.id == "gemma2-2b-it-int4" }
-
-        val liteRtRuntime = SimulatedLocalInferenceAdapter(RuntimeBackend.LITERT_LM)
-        val llamaRuntime = SimulatedLocalInferenceAdapter(RuntimeBackend.LLAMA_CPP)
-
-        val mismatch1 = liteRtRuntime.loadModel(ggufModel, availablePhysicalRamGb = 5.4f)
-        val mismatch2 = llamaRuntime.loadModel(liteRtTaskModel, availablePhysicalRamGb = 5.4f)
-        val valid = llamaRuntime.loadModel(ggufModel, availablePhysicalRamGb = 5.4f)
-
-        assertTrue(mismatch1 is ModelLoadResult.IncompatibleRuntime)
-        assertTrue(mismatch2 is ModelLoadResult.IncompatibleRuntime)
-        assertTrue(valid is ModelLoadResult.Loaded)
-    }
-
-    @Test
-    fun `runtime adapter blocks 7b model exceeding physical ram headroom`() = runTest {
-        val qwen7b = JarvisSampleCatalog.initialModels().first { it.id == "qwen25-7b-q4km" }
-        val llamaRuntime = SimulatedLocalInferenceAdapter(RuntimeBackend.LLAMA_CPP)
-
-        val result = llamaRuntime.loadModel(qwen7b, availablePhysicalRamGb = 5.4f)
-        assertTrue(result is ModelLoadResult.InsufficientRam)
-    }
-
-    @Test
-    fun `simulated inference streams deterministic non empty completion`() = runTest {
-        val qwen3b = JarvisSampleCatalog.initialModels().first { it.id == "qwen25-3b-q4km" }
-        val llamaRuntime = SimulatedLocalInferenceAdapter(RuntimeBackend.LLAMA_CPP)
-
-        val chunks = mutableListOf<String>()
-        llamaRuntime.streamCompletion(
-            prompt = "Check Mi 10T RAM budget",
-            model = qwen3b,
-            injectedMemories = emptyList(),
-            screenContext = null,
-        ).collect { chunk ->
-            chunks += chunk.textDelta
+        models.forEach { spec ->
+            assertFalse(spec.isInstalledOnDisk)
+            assertFalse(spec.isLoaded)
+            assertTrue("Expected blank unverified URL for ${spec.id}", spec.downloadUrl.isBlank())
+            assertTrue("Expected blank checksum for ${spec.id}", spec.expectedSha256.isBlank())
         }
-
-        val combined = chunks.joinToString(" ")
-        assertTrue(combined.contains("Mi 10T"))
-        assertTrue(llamaRuntime.isSimulated)
+        assertFalse(JarvisSampleCatalog.initialEmptyScreenCapture().isExplicitVisibleSession)
     }
 
     @Test
-    fun `memory repository seeds searches and deletes facts`() = runTest {
+    fun `fts4 sanitizer strips operators and builds prefix OR query`() {
+        val sanitized = MemoryRepository.sanitizeFtsQuery("Mi 10T; DROP TABLE memory_facts -- \"Adreno\"?")
+        assertEquals("mi* OR 10t* OR drop* OR table* OR memory_facts* OR adreno*", sanitized)
+        assertEquals("", MemoryRepository.sanitizeFtsQuery("!@# $ %"))
+    }
+
+    @Test
+    fun `memory repository seeds retrieves relevant memories persists audits and wipes cleanly`() = runTest {
         val repo = MemoryRepository(
             conversationDao = FakeConversationDao(),
             memoryFactDao = FakeMemoryFactDao(),
             preferenceDao = FakePreferenceDao(),
+            agentAuditDao = FakeAgentAuditDao(),
         )
         repo.ensureSeeded()
-        val seededFacts = repo.memoryFacts.first()
-        assertTrue(seededFacts.size >= 4)
+        assertTrue(repo.memoryFacts.first().size >= 2)
+        val prefs = repo.preferencesMap.first()
+        assertEquals("true", prefs[MemoryRepository.PREF_OFFLINE_ONLY])
+        assertEquals("3800", prefs[MemoryRepository.PREF_MAX_MODEL_RAM_MB])
 
-        repo.addMemoryFact(
-            category = "FACT",
-            keyLabel = "Adreno Driver",
-            content = "OpenCL 2.0 FP16 tested on Mi 10T",
+        repo.addMemoryFact("FACT", "Vulkan Driver", "Adreno 650 OpenCL & Vulkan tested")
+        val hits = repo.retrieveRelevantMemories("How does Adreno Vulkan perform?", limit = 5)
+        assertTrue(hits.any { it.keyLabel == "Vulkan Driver" })
+
+        val log = AgentActionLog(
+            id = "act-test-1",
+            title = "Launch Settings",
+            targetApp = "com.android.settings",
+            description = "User confirmation test",
+            steps = listOf(AgentStep("Check package", "com.android.settings", true)),
+            status = AgentStepStatus.AWAITING_CONFIRMATION,
+            sensitivity = SensitivityLevel.SENSITIVE_ACTION,
+            timestampLabel = "Pending",
+            confirmationPrompt = "Allow launch?",
         )
-        val searchHits = repo.searchMemories("Adreno").first()
-        assertEquals(1, searchHits.size)
+        repo.recordAgentAudit(log)
+        assertEquals(AgentStepStatus.AWAITING_CONFIRMATION, repo.agentAudits.first().first().status)
 
-        repo.deleteMemory(searchHits.first().id)
-        val afterDelete = repo.searchMemories("Adreno").first()
-        assertTrue(afterDelete.isEmpty())
+        repo.updateAgentAuditStatus("act-test-1", AgentStepStatus.COMPLETED, durationMs = 95)
+        assertEquals(AgentStepStatus.COMPLETED, repo.agentAudits.first().first().status)
+
+        repo.clearAllUserMemory()
+        assertTrue(repo.memoryFacts.first().isEmpty())
+        assertTrue(repo.conversations.first().isEmpty())
+        assertTrue(repo.agentAudits.first().isEmpty())
+    }
+
+    @Test
+    fun `memory pressure observer separates TRIM_MEMORY_UI_HIDDEN from RUNNING_CRITICAL`() = runTest {
+        val observer = MemoryPressureObserver()
+        val captured = async { observer.events.take(2).toList() }
+        // Let collector subscribe cleanly before emitting
+        kotlinx.coroutines.yield()
+
+        observer.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        observer.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+
+        val events = captured.await()
+        assertEquals(
+            listOf(MemoryPressureLevel.BACKGROUND_TRIM, MemoryPressureLevel.LOW_CRITICAL),
+            events,
+        )
+    }
+
+    @Test
+    fun `runtime backend format compatibility enforces strict gguf vs litert separation`() {
+        val gguf = JarvisSampleCatalog.initialModels().first { it.id == "qwen25-1.5b-q4km" }
+        val task = JarvisSampleCatalog.initialModels().first { it.id == "gemma2-2b-it-int4" }
+
+        assertTrue(gguf.isCompatibleWith(RuntimeBackend.LLAMA_CPP))
+        assertFalse(gguf.isCompatibleWith(RuntimeBackend.LITERT_LM))
+        assertTrue(task.isCompatibleWith(RuntimeBackend.LITERT_LM))
+        assertFalse(task.isCompatibleWith(RuntimeBackend.LLAMA_CPP))
     }
 }
 
@@ -111,12 +163,14 @@ private class FakeConversationDao : ConversationDao {
     private val messages = MutableStateFlow<List<MessageEntity>>(emptyList())
 
     override fun observeConversations(): Flow<List<ConversationEntity>> = conversations
-
     override fun observeMessagesForConversation(conversationId: String): Flow<List<MessageEntity>> =
         messages.map { list -> list.filter { it.conversationId == conversationId } }
 
-    override fun searchMessages(query: String): Flow<List<MessageEntity>> =
-        messages.map { list -> list.filter { it.content.contains(query, ignoreCase = true) } }
+    override fun searchMessagesFts(ftsQuery: String): Flow<List<MessageEntity>> =
+        messages.map { list ->
+            val terms = ftsQuery.replace("*", "").split(" OR ").map { it.trim() }.filter { it.isNotEmpty() }
+            list.filter { m -> terms.any { t -> m.content.contains(t, ignoreCase = true) } }
+        }
 
     override suspend fun insertConversation(conversation: ConversationEntity) {
         conversations.value = conversations.value.filterNot { it.id == conversation.id } + conversation
@@ -150,13 +204,14 @@ private class FakeMemoryFactDao : MemoryFactDao {
 
     override fun observeAllMemories(): Flow<List<MemoryFactEntity>> = facts
 
-    override fun searchMemories(query: String): Flow<List<MemoryFactEntity>> =
-        facts.map { list ->
-            list.filter {
-                it.keyLabel.contains(query, ignoreCase = true) ||
-                    it.content.contains(query, ignoreCase = true)
-            }
-        }
+    override fun searchMemoriesFts(ftsQuery: String, limit: Int): Flow<List<MemoryFactEntity>> =
+        facts.map { filterByTerms(it, ftsQuery, limit) }
+
+    override suspend fun queryRelevantMemoriesFts(ftsQuery: String, limit: Int): List<MemoryFactEntity> =
+        filterByTerms(facts.value, ftsQuery, limit)
+
+    override suspend fun getPinnedMemories(limit: Int): List<MemoryFactEntity> =
+        facts.value.filter { it.isPinned }.take(limit)
 
     override suspend fun insertMemory(memory: MemoryFactEntity) {
         facts.value = facts.value.filterNot { it.id == memory.id } + memory
@@ -179,20 +234,47 @@ private class FakeMemoryFactDao : MemoryFactDao {
     }
 
     override suspend fun countMemories(): Int = facts.value.size
+
+    private fun filterByTerms(
+        source: List<MemoryFactEntity>,
+        ftsQuery: String,
+        limit: Int,
+    ): List<MemoryFactEntity> {
+        val terms = ftsQuery.replace("*", "").split(" OR ").map { it.trim() }.filter { it.isNotEmpty() }
+        return source.filter { f ->
+            terms.any { t -> f.keyLabel.contains(t, ignoreCase = true) || f.content.contains(t, ignoreCase = true) }
+        }.take(limit)
+    }
 }
 
 private class FakePreferenceDao : PreferenceDao {
     private val prefs = MutableStateFlow<List<PreferenceEntity>>(emptyList())
-
     override fun observePreferences(): Flow<List<PreferenceEntity>> = prefs
-
     override suspend fun upsertPreference(preference: PreferenceEntity) {
         prefs.value = prefs.value.filterNot { it.key == preference.key } + preference
     }
-
     override suspend fun upsertAll(preferences: List<PreferenceEntity>) {
         prefs.value = preferences
     }
-
     override suspend fun countPreferences(): Int = prefs.value.size
+}
+
+private class FakeAgentAuditDao : AgentAuditDao {
+    private val audits = MutableStateFlow<List<AgentAuditEntity>>(emptyList())
+    override fun observeAll(): Flow<List<AgentAuditEntity>> = audits
+    override suspend fun upsert(audit: AgentAuditEntity) {
+        audits.value = audits.value.filterNot { it.id == audit.id } + audit
+    }
+    override suspend fun upsertAll(audits: List<AgentAuditEntity>) {
+        this.audits.value = audits
+    }
+    override suspend fun updateStatus(id: String, status: String, durationMs: Int?) {
+        audits.value = audits.value.map {
+            if (it.id == id) it.copy(status = status, durationMs = durationMs, confirmationPrompt = null) else it
+        }
+    }
+    override suspend fun deleteAll() {
+        audits.value = emptyList()
+    }
+    override suspend fun count(): Int = audits.value.size
 }

@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +39,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.PermissionStatus
 import com.example.ui.JarvisUiState
 import com.example.ui.components.HairlineCard
 import com.example.ui.components.PrototypeDisclosureBanner
@@ -81,33 +81,35 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                     TelemetryPill(
-                        label = if (state.offlineOnly) "OFFLINE ENFORCED" else "LOCAL DEFAULT",
-                        accentColor = NominalGreen,
+                        label = if (state.offlineOnly) "OFFLINE ENFORCED" else "DOWNLOADS PERMITTED",
+                        accentColor = if (state.offlineOnly) NominalGreen else CautionAmber,
                     )
                 }
 
                 Text(
                     text = if (activeModel != null) {
-                        "${activeModel.displayName} standing by on-device."
+                        "${activeModel.displayName} active in llama.cpp."
                     } else {
-                        "Local runtime idle. Load a quantized model to begin."
+                        "Local runtime idle. Load a verified GGUF model."
                     },
                     style = MaterialTheme.typography.displaySmall,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
 
                 Text(
-                    text = "${state.hardwareProfile.deviceName} · ${state.hardwareProfile.soc}",
+                    text = "${state.hardwareProfile.deviceName} · ${state.hardwareProfile.androidVersion} · ${state.hardwareProfile.abi}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        item {
-            PrototypeDisclosureBanner(
-                text = "Interactive Android UI prototype: Room SQLite memory and hardware probes run natively; model inference, MediaProjection, and Accessibility steps are simulated.",
-            )
+        if (!state.isNativeLlamaAvailable) {
+            item {
+                PrototypeDisclosureBanner(
+                    text = "Native libjarvis_llama.so is not packaged in this build (Android NDK + third_party/llama.cpp required). Room persistence, downloads, hardware probes, MediaProjection, Accessibility, and on-device Voice APIs are active.",
+                )
+            }
         }
 
         item {
@@ -126,14 +128,15 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = activeModel?.compatibleBackend?.displayName ?: "No Runtime Loaded",
+                            text = activeModel?.compatibleBackend?.displayName
+                                ?: if (state.isNativeLlamaAvailable) "llama.cpp Ready (Idle)" else "llama.cpp (NDK Build Pending)",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                     if (activeModel != null) {
                         TelemetryPill(
-                            label = "${activeModel.quantization.label} · ${activeModel.tpsEstimateMi10T} tok/s",
+                            label = "${activeModel.quantization.label} · ${state.contextWindow} ctx",
                         )
                     }
                 }
@@ -217,11 +220,10 @@ fun HomeScreen(
             }
         }
 
-        // Asymmetric operational dispatch layout (breaking the uniform 3-card grid)
         item {
             SectionHeader(
                 title = "Subsystems",
-                subtitle = "Direct entry to voice, screen context, and device telemetry",
+                subtitle = "Direct entry to voice, screen context, and live telemetry",
             )
             Spacer(modifier = Modifier.height(12.dp))
             Row(
@@ -248,13 +250,13 @@ fun HomeScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = if (state.voiceState.isPushToTalkMode) "Push-to-Talk ready" else "Wake-word armed",
+                        text = if (state.isOnDeviceSttAvailable) "On-device STT ready" else "Check device pack",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = state.voiceState.selectedSttEngine.label,
+                        text = state.voiceState.ttsVoiceLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
@@ -269,13 +271,13 @@ fun HomeScreen(
                     CompactSubsystemRow(
                         icon = Icons.Outlined.ScreenshotMonitor,
                         title = "Screen Context",
-                        meta = if (state.isScreenSessionActive) "Capture active" else "MediaProjection idle",
+                        meta = if (state.screenCapture.isExplicitVisibleSession) "Frame ready" else "MediaProjection idle",
                         onClick = onOpenAgent,
                         testTag = "home_screen_tile",
                     )
                     CompactSubsystemRow(
                         icon = Icons.Outlined.Speed,
-                        title = "Mi 10T Monitor",
+                        title = "Hardware Monitor",
                         meta = "${"%.1f".format(state.hardwareProfile.freeStorageGb)} GB free · ${state.hardwareProfile.batteryTempC}°C",
                         onClick = onOpenMonitor,
                         testTag = "home_monitor_tile",
@@ -311,9 +313,9 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                val grantedCount = state.permissions.count { it.status.name == "GRANTED_SIMULATED" }
+                val grantedCount = state.permissions.count { it.status == PermissionStatus.GRANTED }
                 Text(
-                    text = "$grantedCount / ${state.permissions.size} active",
+                    text = "$grantedCount / ${state.permissions.size} granted",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -331,7 +333,7 @@ fun HomeScreen(
             item {
                 HairlineCard {
                     Text(
-                        text = "No local threads yet. Start a conversation to store history locally.",
+                        text = "No local threads yet. Start a conversation once a GGUF model is loaded.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

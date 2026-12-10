@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -9,9 +12,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -19,13 +22,21 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.LocalModelSpec
+import com.example.domain.model.ModelDownloadState
+import com.example.domain.model.QuantizationLevel
 import com.example.domain.model.RamFitStatus
 import com.example.domain.model.RuntimeBackend
 import com.example.ui.JarvisUiState
@@ -42,11 +53,49 @@ import com.example.ui.theme.NominalGreen
 fun ModelManagerScreen(
     state: JarvisUiState,
     onSelectBackendFilter: (RuntimeBackend?) -> Unit,
-    onDownloadModel: (String) -> Unit,
-    onLoadModel: (String, RuntimeBackend?) -> Unit,
+    onImportLocalGguf: (Uri) -> Unit,
+    onStartVerifiedDownload: (modelId: String, url: String, sha256: String, expectedBytes: Long) -> Unit,
+    onStartCustomDownload: (name: String, quant: QuantizationLevel, ramGb: Float, url: String, sha256: String, bytes: Long) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onDeleteModel: (String) -> Unit,
+    onLoadModel: (String) -> Unit,
     onUnloadModel: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var downloadDialogTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
+    var showCustomDownloadDialog by remember { mutableStateOf(false) }
+
+    val openGgufLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            onImportLocalGguf(uri)
+        }
+    }
+
+    downloadDialogTarget?.let { target ->
+        VerifiedDownloadDialog(
+            title = "Download ${target.displayName}",
+            initialUrl = target.downloadUrl,
+            initialSha = target.expectedSha256,
+            onDismiss = { downloadDialogTarget = null },
+            onConfirm = { url, sha, bytes ->
+                onStartVerifiedDownload(target.id, url, sha, bytes)
+                downloadDialogTarget = null
+            },
+        )
+    }
+
+    if (showCustomDownloadDialog) {
+        CustomGgufDownloadDialog(
+            onDismiss = { showCustomDownloadDialog = false },
+            onConfirm = { name, quant, ramGb, url, sha, bytes ->
+                onStartCustomDownload(name, quant, ramGb, url, sha, bytes)
+                showCustomDownloadDialog = false
+            },
+        )
+    }
+
     val visibleModels = state.models.filter { model ->
         state.selectedBackendFilter == null || model.compatibleBackend == state.selectedBackendFilter
     }
@@ -59,19 +108,47 @@ fun ModelManagerScreen(
         item {
             SectionHeader(
                 title = "Model Manager",
-                subtitle = "Open-weight local runtimes · Auto-unload after ${state.autoUnloadMinutes}m idle",
+                subtitle = "App-private storage · Max RAM cap ${state.maxModelRamMb} MB",
             )
         }
 
         item {
             PrototypeDisclosureBanner(
-                text = "Format isolation enforced: LiteRT-LM (.task/.tflite) and llama.cpp (.gguf) are distinct binaries and are never cross-loaded.",
+                text = if (state.isNativeLlamaAvailable) {
+                    "llama.cpp native engine active. Downloads require an HTTPS URL + 64-char SHA-256 checksum or SAF local .gguf import. LiteRT-LM (.task) is deferred to P2."
+                } else {
+                    "Native libjarvis_llama.so is not compiled in this APK (Android NDK missing in build environment). SAF import, OkHttp resumable downloads, and SHA-256 verification are active."
+                },
             )
         }
 
         item {
             HairlineCard {
                 RamAllocationBar(budget = state.ramBudget)
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = { openGgufLauncher.launch(arrayOf("*/*")) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("models_import_local_button"),
+                    ) {
+                        Text("Import Local .gguf")
+                    }
+                    OutlinedButton(
+                        onClick = { showCustomDownloadDialog = true },
+                        modifier = Modifier.testTag("models_add_url_button"),
+                    ) {
+                        Text("Download URL")
+                    }
+                }
             }
         }
 
@@ -108,17 +185,13 @@ fun ModelManagerScreen(
         items(visibleModels, key = { it.id }) { model ->
             ModelCatalogCard(
                 model = model,
-                onDownload = { onDownloadModel(model.id) },
-                onLoad = { onLoadModel(model.id, model.compatibleBackend) },
+                availableRamGb = state.hardwareProfile.availableRamGb,
+                maxModelRamMb = state.maxModelRamMb,
+                onOpenDownloadConfig = { downloadDialogTarget = model },
+                onCancelDownload = { onCancelDownload(model.id) },
+                onDeleteModel = { onDeleteModel(model.id) },
+                onLoad = { onLoadModel(model.id) },
                 onUnload = onUnloadModel,
-                onTestIncompatibleLoad = {
-                    val wrongBackend = if (model.compatibleBackend == RuntimeBackend.LITERT_LM) {
-                        RuntimeBackend.LLAMA_CPP
-                    } else {
-                        RuntimeBackend.LITERT_LM
-                    }
-                    onLoadModel(model.id, wrongBackend)
-                },
             )
         }
     }
@@ -127,12 +200,18 @@ fun ModelManagerScreen(
 @Composable
 private fun ModelCatalogCard(
     model: LocalModelSpec,
-    onDownload: () -> Unit,
+    availableRamGb: Float,
+    maxModelRamMb: Int,
+    onOpenDownloadConfig: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onDeleteModel: () -> Unit,
     onLoad: () -> Unit,
     onUnload: () -> Unit,
-    onTestIncompatibleLoad: () -> Unit,
 ) {
-    val fitStatus = model.evaluateRamFit()
+    val fitStatus = model.evaluateRamFit(
+        availablePhysicalRamGb = if (availableRamGb > 0f) availableRamGb else 4.0f,
+        maxModelRamMb = maxModelRamMb,
+    )
     val fitColor = when (fitStatus) {
         RamFitStatus.OPTIMAL -> NominalGreen
         RamFitStatus.TIGHT -> CautionAmber
@@ -161,10 +240,10 @@ private fun ModelCatalogCard(
                     color = MaterialTheme.colorScheme.primary,
                 )
             }
-            if (model.isLoaded) {
-                TelemetryPill(label = "ACTIVE IN RAM", accentColor = NominalGreen)
-            } else {
-                TelemetryPill(label = model.compatibleBackend.displayName)
+            when {
+                model.isLoaded -> TelemetryPill(label = "LOADED IN RAM", accentColor = NominalGreen)
+                model.isInstalledOnDisk -> TelemetryPill(label = "INSTALLED (DISK)", accentColor = MaterialTheme.colorScheme.primary)
+                else -> TelemetryPill(label = model.downloadState.label.uppercase(), accentColor = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -175,7 +254,7 @@ private fun ModelCatalogCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -183,13 +262,34 @@ private fun ModelCatalogCard(
         ) {
             TelemetryPill(label = fitStatus.label, accentColor = fitColor)
             Text(
-                text = "Disk ${model.fileSizeGb}G · RAM ~${model.estimatedRamGb}G · ${model.tpsEstimateMi10T} tok/s",
+                text = "Disk ${"%.2f".format(model.fileSizeGb)}G · Est RAM ${"%.2f".format(model.estimatedRamGb)}G",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
 
-        if (!model.isDownloaded && model.downloadProgress > 0f && model.downloadProgress < 1f) {
+        if (model.expectedSha256.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "SHA-256: ${model.expectedSha256.take(16)}...",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (!model.errorMessage.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = model.errorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = AlertRed,
+            )
+        }
+
+        if (model.downloadState == ModelDownloadState.DOWNLOADING ||
+            model.downloadState == ModelDownloadState.QUEUED ||
+            model.downloadState == ModelDownloadState.VERIFYING_SHA256
+        ) {
             Spacer(modifier = Modifier.height(12.dp))
             LinearProgressIndicator(
                 progress = { model.downloadProgress },
@@ -214,8 +314,14 @@ private fun ModelCatalogCard(
                     ) {
                         Text("Unload from RAM")
                     }
+                    OutlinedButton(
+                        onClick = onDeleteModel,
+                        modifier = Modifier.testTag("delete_${model.id}"),
+                    ) {
+                        Text("Delete")
+                    }
                 }
-                model.isDownloaded -> {
+                model.isInstalledOnDisk -> {
                     Button(
                         onClick = onLoad,
                         colors = ButtonDefaults.buttonColors(
@@ -229,15 +335,34 @@ private fun ModelCatalogCard(
                         Text("Load (${model.compatibleBackend.displayName})")
                     }
                     OutlinedButton(
-                        onClick = onTestIncompatibleLoad,
-                        modifier = Modifier.testTag("mismatch_check_${model.id}"),
+                        onClick = onDeleteModel,
+                        modifier = Modifier.testTag("delete_${model.id}"),
                     ) {
-                        Text("Verify Guard")
+                        Text("Delete")
+                    }
+                }
+                model.downloadState == ModelDownloadState.DOWNLOADING ||
+                    model.downloadState == ModelDownloadState.QUEUED -> {
+                    OutlinedButton(
+                        onClick = onCancelDownload,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("cancel_dl_${model.id}"),
+                    ) {
+                        Text("Cancel Download")
+                    }
+                }
+                model.compatibleBackend == RuntimeBackend.LITERT_LM -> {
+                    OutlinedButton(
+                        onClick = onLoad,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("LiteRT-LM Deferred (P2)")
                     }
                 }
                 else -> {
                     Button(
-                        onClick = onDownload,
+                        onClick = onOpenDownloadConfig,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
@@ -246,11 +371,135 @@ private fun ModelCatalogCard(
                             .weight(1f)
                             .testTag("download_${model.id}"),
                     ) {
-                        Text("Simulate Download (${model.fileSizeGb} GB)")
+                        Text(
+                            if (model.downloadState == ModelDownloadState.CANCELLED) "Resume / Configure"
+                            else "Download Verified GGUF"
+                        )
                     }
-                    Spacer(modifier = Modifier.width(2.dp))
                 }
             }
         }
     }
+}
+
+@Composable
+private fun VerifiedDownloadDialog(
+    title: String,
+    initialUrl: String,
+    initialSha: String,
+    onDismiss: () -> Unit,
+    onConfirm: (url: String, sha256: String, expectedBytes: Long) -> Unit,
+) {
+    var url by remember { mutableStateOf(initialUrl) }
+    var sha256 by remember { mutableStateOf(initialSha) }
+    var bytesText by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Provide a verified HTTPS GGUF URL and its official 64-character SHA-256 digest.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("HTTPS GGUF URL") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = sha256,
+                    onValueChange = { sha256 = it },
+                    label = { Text("Expected SHA-256 (64 hex chars)") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = bytesText,
+                    onValueChange = { bytesText = it },
+                    label = { Text("Exact Byte Size (optional)") },
+                    singleLine = true,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(url, sha256, bytesText.toLongOrNull() ?: 0L) },
+                enabled = url.startsWith("https://") && sha256.trim().length == 64,
+            ) {
+                Text("Start Download")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun CustomGgufDownloadDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (name: String, quant: QuantizationLevel, ramGb: Float, url: String, sha256: String, bytes: Long) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var sha256 by remember { mutableStateOf("") }
+    var ramText by remember { mutableStateOf("2.0") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Custom Verified GGUF") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Model Display Name") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("HTTPS GGUF URL") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = sha256,
+                    onValueChange = { sha256 = it },
+                    label = { Text("SHA-256 (64 hex chars)") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = ramText,
+                    onValueChange = { ramText = it },
+                    label = { Text("Estimated RAM (GB)") },
+                    singleLine = true,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        name,
+                        QuantizationLevel.Q4_K_M,
+                        ramText.toFloatOrNull() ?: 2.0f,
+                        url,
+                        sha256,
+                        0L,
+                    )
+                },
+                enabled = name.isNotBlank() && url.startsWith("https://") && sha256.trim().length == 64,
+            ) {
+                Text("Download")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }

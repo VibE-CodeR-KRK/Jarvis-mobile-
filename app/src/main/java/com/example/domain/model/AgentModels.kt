@@ -53,7 +53,7 @@ data class ScreenCaptureContext(
 )
 
 enum class PermissionStatus(val label: String) {
-    GRANTED_SIMULATED("Granted (Prototype)"),
+    GRANTED("Granted"),
     DENIED("Not Granted"),
     REVOKED("Revoked"),
 }
@@ -81,8 +81,8 @@ data class VoiceAssistantState(
     val isSpeaking: Boolean = false,
     val isPushToTalkMode: Boolean = true,
     val wakeWordEnabled: Boolean = false,
-    val selectedSttEngine: OfflineSpeechEngine = OfflineSpeechEngine.WHISPER_CPP_TINY,
-    val ttsVoiceLabel: String = "Offline Piper En-US (Medium)",
-    val lastTranscript: String = "Tap and hold Push-to-Talk to test simulated offline speech routing.",
+    val selectedSttEngine: OfflineSpeechEngine = OfflineSpeechEngine.ANDROID_OFFLINE_STT,
+    val ttsVoiceLabel: String = "Android Offline TTS",
+    val lastTranscript: String = "Tap Push-to-Talk to run on-device speech recognition.",
     val waveformPhase: Float = 0f,
 )

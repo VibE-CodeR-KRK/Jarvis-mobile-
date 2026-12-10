@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -37,13 +40,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.agent.LaunchableAppEntry
 import com.example.domain.model.AgentActionLog
 import com.example.domain.model.AgentStepStatus
-import com.example.domain.model.SensitivityLevel
 import com.example.ui.JarvisUiState
 import com.example.ui.components.ActionConfirmationDialog
 import com.example.ui.components.HairlineCard
-import com.example.ui.components.PrototypeDisclosureBanner
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TelemetryPill
 import com.example.ui.theme.AlertRed
@@ -53,22 +55,32 @@ import com.example.ui.theme.NominalGreen
 @Composable
 fun AgentScreen(
     state: JarvisUiState,
-    onToggleScreenCapture: () -> Unit,
+    createMediaProjectionIntent: () -> Intent,
+    onMediaProjectionResult: (Int, Intent?) -> Unit,
+    onClearScreenCapture: () -> Unit,
     onAskAboutScreenInChat: () -> Unit,
-    onQueueWorkflow: (title: String, targetApp: String, sensitivity: SensitivityLevel) -> Unit,
-    onApproveAction: (String) -> Unit,
+    onReadVisibleUiTree: () -> Unit,
+    onQueueLaunchApp: (LaunchableAppEntry) -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onApproveAction: (AgentActionLog) -> Unit,
     onDenyAction: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var dialogAction by remember { mutableStateOf<AgentActionLog?>(null) }
 
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        onMediaProjectionResult(result.resultCode, result.data)
+    }
+
     dialogAction?.let { pending ->
         ActionConfirmationDialog(
             title = pending.title,
-            prompt = pending.confirmationPrompt ?: "Authorize this AccessibilityService step?",
+            prompt = pending.confirmationPrompt ?: "Authorize this Android action?",
             targetApp = pending.targetApp,
             onApprove = {
-                onApproveAction(pending.id)
+                onApproveAction(pending)
                 dialogAction = null
             },
             onDeny = {
@@ -86,19 +98,13 @@ fun AgentScreen(
         item {
             SectionHeader(
                 title = "Agent & Screen",
-                subtitle = "User-directed Accessibility workflows + explicit MediaProjection",
+                subtitle = "MediaProjection capture + AccessibilityService execution",
             )
         }
 
+        // Real MediaProjection Screen Intelligence Card
         item {
-            PrototypeDisclosureBanner(
-                text = "Prototype simulation: Real AccessibilityService & MediaProjection bindings require Android OS authorization on physical devices.",
-            )
-        }
-
-        // Screen Intelligence Panel
-        item {
-            HairlineCard(highlighted = state.isScreenSessionActive) {
+            HairlineCard(highlighted = state.screenCapture.isExplicitVisibleSession) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -119,8 +125,13 @@ fun AgentScreen(
                         )
                     }
                     TelemetryPill(
-                        label = if (state.isScreenSessionActive) "VISIBLE CAPTURE ON" else "IDLE",
-                        accentColor = if (state.isScreenSessionActive) NominalGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        label = when {
+                            state.isScreenSessionActive -> "CAPTURING"
+                            state.screenCapture.isExplicitVisibleSession -> "FRAME READY"
+                            else -> "IDLE"
+                        },
+                        accentColor = if (state.screenCapture.isExplicitVisibleSession) NominalGreen
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -137,27 +148,29 @@ fun AgentScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
 
-                Spacer(modifier = Modifier.height(10.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(MaterialTheme.shapes.small)
-                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                        .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small)
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "Detected Accessible UI Nodes (Sample)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    state.screenCapture.detectedUiElements.forEach { node ->
+                if (state.screenCapture.detectedUiElements.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
-                            text = "• [${node.role}] ${node.label} ${node.boundsSummary}",
+                            text = "Extracted Accessible UI Nodes (${state.screenCapture.detectedUiElements.size})",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        state.screenCapture.detectedUiElements.take(8).forEach { node ->
+                            Text(
+                                text = "• [${node.role}] ${node.label} ${node.boundsSummary}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
                 }
 
@@ -167,7 +180,7 @@ fun AgentScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Button(
-                        onClick = onToggleScreenCapture,
+                        onClick = { mediaProjectionLauncher.launch(createMediaProjectionIntent()) },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -176,72 +189,119 @@ fun AgentScreen(
                             .weight(1f)
                             .testTag("agent_toggle_capture_button"),
                     ) {
-                        Text(if (state.isScreenSessionActive) "Stop Session" else "Capture Frame")
+                        Text("Capture Screen")
                     }
+                    if (state.screenCapture.isExplicitVisibleSession) {
+                        OutlinedButton(
+                            onClick = onAskAboutScreenInChat,
+                            modifier = Modifier.testTag("agent_ask_screen_button"),
+                        ) {
+                            Text("Ask Chat")
+                        }
+                        OutlinedButton(onClick = onClearScreenCapture) {
+                            Text("Clear")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Accessibility Service & Real Launchable App Actions
+        item {
+            HairlineCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "AccessibilityService",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    TelemetryPill(
+                        label = if (state.isAccessibilityEnabled) "ENABLED IN OS" else "DISABLED",
+                        accentColor = if (state.isAccessibilityEnabled) NominalGreen else CautionAmber,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "Only inspects non-password nodes when enabled by the user in Android Settings. Sensitive actions require explicit confirmation.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     OutlinedButton(
-                        onClick = onAskAboutScreenInChat,
-                        modifier = Modifier.testTag("agent_ask_screen_button"),
+                        onClick = onReadVisibleUiTree,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("agent_queue_readonly"),
                     ) {
-                        Text("Ask in Chat")
+                        Text("Inspect UI Tree")
+                    }
+                    if (!state.isAccessibilityEnabled) {
+                        Button(
+                            onClick = onOpenAccessibilitySettings,
+                            modifier = Modifier.testTag("agent_open_a11y_settings"),
+                        ) {
+                            Text("Enable in Settings")
+                        }
+                    }
+                }
+
+                if (state.launchableApps.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Installed Apps (Confirmed Launch Gate)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        state.launchableApps.take(2).forEach { appEntry ->
+                            OutlinedButton(
+                                onClick = { onQueueLaunchApp(appEntry) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Open ${appEntry.label}", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Quick dispatch prototype workflows
         item {
             SectionHeader(
-                title = "Test Agent Guardrails",
-                subtitle = "Compare read-only execution vs mandatory approval gates",
+                title = "Persisted Audit Log (${state.agentLogs.size})",
+                subtitle = "Stored in Room SQLite across app restarts",
             )
-            Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        onQueueWorkflow(
-                            "Read Battery Stats Screen",
-                            "MIUI Security",
-                            SensitivityLevel.READ_ONLY,
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("agent_queue_readonly"),
-                ) {
-                    Text("Run Read-Only")
-                }
-                OutlinedButton(
-                    onClick = {
-                        onQueueWorkflow(
-                            "Toggle Airplane Mode",
-                            "System Quick Settings",
-                            SensitivityLevel.SENSITIVE_ACTION,
-                        )
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("agent_queue_sensitive"),
-                ) {
-                    Text("Queue Sensitive")
+        }
+
+        if (state.agentLogs.isEmpty()) {
+            item {
+                HairlineCard {
+                    Text(
+                        text = "No agent actions recorded yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
-        }
-
-        item {
-            SectionHeader(
-                title = "Activity Log",
-                subtitle = "Execution traces & human-in-the-loop checkpoints",
-            )
-        }
-
-        items(state.agentLogs, key = { it.id }) { log ->
-            AgentLogCard(
-                log = log,
-                onReviewPending = { dialogAction = log },
-            )
+        } else {
+            items(state.agentLogs, key = { it.id }) { log ->
+                AgentLogCard(
+                    log = log,
+                    onReviewPending = { dialogAction = log },
+                )
+            }
         }
     }
 }

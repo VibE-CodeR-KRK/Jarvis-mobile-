@@ -1,0 +1,77 @@
+package com.example
+
+import android.app.Application
+import android.content.res.Configuration
+import com.example.agent.AgentExecutionController
+import com.example.data.local.JarvisDatabase
+import com.example.data.repository.MemoryRepository
+import com.example.data.repository.ModelStorageRepository
+import com.example.runtime.HardwareTelemetryProvider
+import com.example.runtime.LlamaCppInferenceRuntime
+import com.example.runtime.MemoryPressureObserver
+import com.example.runtime.RuntimeManager
+import com.example.screen.ScreenIntelligenceController
+import com.example.voice.OfflineVoiceController
+
+class JarvisApplication : Application() {
+
+    lateinit var database: JarvisDatabase
+        private set
+    lateinit var memoryRepository: MemoryRepository
+        private set
+    lateinit var telemetryProvider: HardwareTelemetryProvider
+        private set
+    lateinit var memoryPressureObserver: MemoryPressureObserver
+        private set
+    lateinit var modelStorageRepository: ModelStorageRepository
+        private set
+    lateinit var runtimeManager: RuntimeManager
+        private set
+    lateinit var voiceController: OfflineVoiceController
+        private set
+    lateinit var screenController: ScreenIntelligenceController
+        private set
+    lateinit var agentController: AgentExecutionController
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        database = JarvisDatabase.getInstance(this)
+        memoryRepository = MemoryRepository(
+            conversationDao = database.conversationDao(),
+            memoryFactDao = database.memoryFactDao(),
+            preferenceDao = database.preferenceDao(),
+            agentAuditDao = database.agentAuditDao(),
+        )
+        telemetryProvider = HardwareTelemetryProvider(this)
+        memoryPressureObserver = MemoryPressureObserver()
+        modelStorageRepository = ModelStorageRepository(
+            context = this,
+            installedModelDao = database.installedModelDao(),
+            telemetryProvider = telemetryProvider,
+        )
+        val llamaRuntime = LlamaCppInferenceRuntime(telemetryProvider = telemetryProvider)
+        runtimeManager = RuntimeManager(
+            llamaRuntime = llamaRuntime,
+            telemetryProvider = telemetryProvider,
+            memoryPressureObserver = memoryPressureObserver,
+        )
+        voiceController = OfflineVoiceController(this)
+        screenController = ScreenIntelligenceController(this)
+        agentController = AgentExecutionController(this)
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        memoryPressureObserver.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        memoryPressureObserver.onTrimMemory(TRIM_MEMORY_COMPLETE)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+    }
+}

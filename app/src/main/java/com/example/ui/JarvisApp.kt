@@ -198,7 +198,11 @@ fun JarvisApp(
                     ModelManagerScreen(
                         state = state,
                         onSelectBackendFilter = viewModel::setBackendFilter,
-                        onDownloadModel = viewModel::simulateDownloadModel,
+                        onImportLocalGguf = viewModel::importLocalGguf,
+                        onStartVerifiedDownload = viewModel::startVerifiedModelDownload,
+                        onStartCustomDownload = viewModel::startCustomGgufDownload,
+                        onCancelDownload = viewModel::cancelDownload,
+                        onDeleteModel = viewModel::deleteInstalledModel,
                         onLoadModel = viewModel::loadModel,
                         onUnloadModel = viewModel::unloadActiveModel,
                     )
@@ -207,7 +211,9 @@ fun JarvisApp(
                 composable(JarvisRoutes.AGENT) {
                     AgentScreen(
                         state = state,
-                        onToggleScreenCapture = viewModel::triggerSimulatedScreenCapture,
+                        createMediaProjectionIntent = viewModel::createMediaProjectionIntent,
+                        onMediaProjectionResult = viewModel::onMediaProjectionResult,
+                        onClearScreenCapture = viewModel::clearScreenCapture,
                         onAskAboutScreenInChat = {
                             if (!state.attachScreenContext) {
                                 viewModel.toggleScreenContextAttachment()
@@ -215,7 +221,9 @@ fun JarvisApp(
                             navigateTopLevel(JarvisRoutes.CHAT)
                             viewModel.sendPrompt("Summarize the active visible screen snapshot.")
                         },
-                        onQueueWorkflow = viewModel::queueSimulatedAgentAction,
+                        onReadVisibleUiTree = viewModel::runReadVisibleUiTree,
+                        onQueueLaunchApp = viewModel::queueLaunchAppProposal,
+                        onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                         onApproveAction = viewModel::approvePendingAction,
                         onDenyAction = viewModel::denyPendingAction,
                     )
@@ -236,9 +244,12 @@ fun JarvisApp(
                     VoiceScreen(
                         state = state,
                         onBack = { navController.popBackStack() },
-                        onTogglePushToTalk = viewModel::togglePushToTalk,
-                        onToggleWakeWord = viewModel::toggleWakeWord,
-                        onSelectSttEngine = viewModel::selectSttEngine,
+                        onStartListening = viewModel::startVoiceListening,
+                        onStopListening = viewModel::stopVoiceListening,
+                        onPermissionChanged = viewModel::refreshOsPermissions,
+                        onSpeakOffline = viewModel::speakLastAssistantMessage,
+                        onStopSpeaking = viewModel::stopSpeaking,
+                        onWakeWordClick = viewModel::notifyWakeWordUnsupported,
                         onSendTranscriptToChat = { transcript ->
                             navigateTopLevel(JarvisRoutes.CHAT)
                             viewModel.sendPrompt(transcript)
@@ -263,7 +274,10 @@ fun JarvisApp(
                     PermissionsScreen(
                         state = state,
                         onBack = { navController.popBackStack() },
-                        onTogglePermission = viewModel::toggleSimulatedPermission,
+                        onRefreshPermissions = viewModel::refreshOsPermissions,
+                        onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
+                        createMediaProjectionIntent = viewModel::createMediaProjectionIntent,
+                        onMediaProjectionResult = viewModel::onMediaProjectionResult,
                     )
                 }
 
@@ -281,6 +295,7 @@ fun JarvisApp(
                         onSetOfflineOnly = viewModel::setOfflineOnly,
                         onSetAutoUnloadMinutes = viewModel::setAutoUnloadMinutes,
                         onSetContextWindow = viewModel::setContextWindow,
+                        onSetMaxModelRamMb = viewModel::setMaxModelRamMb,
                         onSetRequireAgentConfirm = viewModel::setRequireAgentConfirmation,
                         onSetDarkTheme = viewModel::setDarkTheme,
                         onSetKvQuant = viewModel::setKvQuant,
