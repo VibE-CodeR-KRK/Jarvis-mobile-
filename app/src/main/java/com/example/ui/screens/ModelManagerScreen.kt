@@ -235,7 +235,7 @@ private fun ModelCatalogCard(
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${model.parameterCount} · ${model.quantization.label} · ${model.format.extension}",
+                    text = "${model.parameterCount} · arch:${model.architecture.ifBlank { "gguf" }} · ${model.quantization.label} · ${model.format.extension}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -254,6 +254,15 @@ private fun ModelCatalogCard(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        if (model.compatibilitySummary.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = model.compatibilitySummary,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+
         Spacer(modifier = Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -268,13 +277,33 @@ private fun ModelCatalogCard(
             )
         }
 
-        if (model.expectedSha256.isNotBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+        val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                text = "SHA-256: ${model.expectedSha256.take(16)}...",
+                text = "License: ${model.license.ifBlank { "User-supplied" }} · SHA-256: ${
+                    if (model.expectedSha256.isNotBlank()) model.expectedSha256.take(12) + "..." else "User-supplied"
+                }",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
             )
+            if (model.modelCardUrl.startsWith("https://")) {
+                TextButton(
+                    onClick = { runCatching { uriHandler.openUri(model.modelCardUrl) } },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("model_card_link_${model.id}"),
+                ) {
+                    Text(
+                        text = "Model Card",
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+            }
         }
 
         if (!model.errorMessage.isNullOrBlank()) {

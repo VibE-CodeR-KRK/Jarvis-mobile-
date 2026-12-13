@@ -73,6 +73,10 @@ data class LocalModelSpec(
     val localFilePath: String? = null,
     val errorMessage: String? = null,
     val notes: String,
+    val architecture: String = "",
+    val license: String = "",
+    val modelCardUrl: String = "",
+    val compatibilitySummary: String = "",
 ) {
     val isInstalledOnDisk: Boolean
         get() = downloadState == ModelDownloadState.INSTALLED && !localFilePath.isNullOrBlank()

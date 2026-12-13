@@ -1,5 +1,4 @@
 <resources>
-    <string name="app_name">JARVIS</string>
-    <string name="accessibility_service_label">JARVIS Controlled Agent</string>
-    <string name="accessibility_service_description">Optional user-authorized UI inspection and step execution for JARVIS. Never captures passwords or sensitive screens; pauses for confirmation before sensitive actions.</string>
+    <string name="app_name">PALM</string>
+    <string name="app_tagline">The Power of AI in Your Palm</string>
 </resources>

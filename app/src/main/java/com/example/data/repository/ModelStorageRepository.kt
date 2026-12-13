@@ -456,28 +456,40 @@ class ModelStorageRepository(
     }
 }
 
-private fun InstalledModelEntity.toDomain(): LocalModelSpec = LocalModelSpec(
-    id = id,
-    displayName = displayName,
-    family = runCatching { ModelFamily.valueOf(family) }.getOrDefault(ModelFamily.QWEN),
-    parameterCount = parameterCount,
-    quantization = runCatching { QuantizationLevel.valueOf(quantization) }.getOrDefault(QuantizationLevel.Q4_K_M),
-    format = runCatching { ModelFormat.valueOf(format) }.getOrDefault(ModelFormat.GGUF),
-    compatibleBackend = runCatching { RuntimeBackend.valueOf(compatibleBackend) }.getOrDefault(RuntimeBackend.LLAMA_CPP),
-    fileSizeGb = fileSizeGb,
-    estimatedRamGb = estimatedRamGb,
-    contextWindow = contextWindow,
-    tpsEstimateNote = "Measured on-device during inference",
-    downloadState = runCatching { ModelDownloadState.valueOf(downloadState) }.getOrDefault(ModelDownloadState.NOT_DOWNLOADED),
-    isLoaded = false,
-    downloadUrl = downloadUrl,
-    expectedSha256 = verifiedSha256 ?: expectedSha256,
-    expectedBytes = expectedBytes,
-    downloadedBytes = downloadedBytes,
-    localFilePath = localFilePath,
-    errorMessage = errorMessage,
-    notes = notes,
-)
+private fun InstalledModelEntity.toDomain(): LocalModelSpec {
+    val meta = JarvisSampleCatalog.metadataFor(id)
+    val inferredArch = meta?.architecture ?: if (parameterCount.isNotBlank() && parameterCount != "Custom") {
+        parameterCount.lowercase()
+    } else {
+        "gguf"
+    }
+    return LocalModelSpec(
+        id = id,
+        displayName = displayName,
+        family = runCatching { ModelFamily.valueOf(family) }.getOrDefault(ModelFamily.QWEN),
+        parameterCount = parameterCount,
+        quantization = runCatching { QuantizationLevel.valueOf(quantization) }.getOrDefault(QuantizationLevel.Q4_K_M),
+        format = runCatching { ModelFormat.valueOf(format) }.getOrDefault(ModelFormat.GGUF),
+        compatibleBackend = runCatching { RuntimeBackend.valueOf(compatibleBackend) }.getOrDefault(RuntimeBackend.LLAMA_CPP),
+        fileSizeGb = fileSizeGb,
+        estimatedRamGb = estimatedRamGb,
+        contextWindow = contextWindow,
+        tpsEstimateNote = "Measured on-device during inference",
+        downloadState = runCatching { ModelDownloadState.valueOf(downloadState) }.getOrDefault(ModelDownloadState.NOT_DOWNLOADED),
+        isLoaded = false,
+        downloadUrl = downloadUrl,
+        expectedSha256 = verifiedSha256 ?: expectedSha256,
+        expectedBytes = expectedBytes,
+        downloadedBytes = downloadedBytes,
+        localFilePath = localFilePath,
+        errorMessage = errorMessage,
+        notes = notes,
+        architecture = inferredArch,
+        license = meta?.license ?: "User-supplied",
+        modelCardUrl = meta?.modelCardUrl.orEmpty(),
+        compatibilitySummary = meta?.compatibilitySummary ?: "Validate physical RAM headroom before loading.",
+    )
+}
 
 private fun LocalModelSpec.toEntity(now: Long): InstalledModelEntity = InstalledModelEntity(
     id = id,

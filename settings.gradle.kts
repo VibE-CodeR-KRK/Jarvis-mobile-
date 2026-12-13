@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "JARVIS Mobile"
+rootProject.name = "PALM"
 
 include(":app")

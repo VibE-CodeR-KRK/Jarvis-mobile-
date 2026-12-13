@@ -83,6 +83,11 @@ fun MemoryScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
+                com.example.ui.components.PrototypeDisclosureBanner(
+                    text = "Persistent AI memory auto-injection is deferred in PALM V1 (defaults OFF in Chat) until full inspect, edit, export, and delete controls are finalized. Existing records stay strictly local in Room.",
+                )
+            }
+            item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -134,8 +139,8 @@ fun MemoryScreen(
 
             item {
                 SectionHeader(
-                    title = "Persistent Facts (${state.memoryFacts.size})",
-                    subtitle = "Injected into prompts when Room Memory toggle is enabled",
+                    title = "Local Notes (${state.memoryFacts.size})",
+                    subtitle = "Auto-injection deferred in PALM V1 (toggle opt-in inside Chat)",
                 )
             }
 

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import androidx.core.content.ContextCompat
-import com.example.agent.JarvisAccessibilityService
 import com.example.data.repository.JarvisSampleCatalog
 import com.example.domain.model.ScreenCaptureContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,42 +50,46 @@ class ScreenIntelligenceController(private val context: Context) {
     }
 
     fun onCapturedFrame(width: Int, height: Int, isLikelySecureBlank: Boolean) {
-        val accessibilitySnapshot = JarvisAccessibilityService.captureVisibleSnapshot()
         val timeLabel = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
 
         val summary = when {
             isLikelySecureBlank ->
                 "Captured frame ($width × $height) appears blank/black. The active window likely uses FLAG_SECURE (protected by Android/MIUI)."
-            accessibilitySnapshot != null ->
-                "Captured $width × $height frame via MediaProjection and extracted ${accessibilitySnapshot.nodes.size} accessible UI nodes from ${accessibilitySnapshot.packageName}."
             else ->
-                "Captured $width × $height frame via MediaProjection and disposed volatile bitmap. Enable AccessibilityService to also extract structured UI text without cloud OCR."
+                "View-only capture ($width × $height) completed via MediaProjection. Volatile bitmap was disposed immediately; nothing was written to disk or uploaded."
         }
 
         val keyValues = buildList {
+            add("Mode" to "View-Only (No Device Control)")
             add("Frame Resolution" to "$width × $height")
             add("FLAG_SECURE Blank" to if (isLikelySecureBlank) "Yes (Protected)" else "No")
-            if (accessibilitySnapshot != null) {
-                add("Foreground Package" to accessibilitySnapshot.packageName)
-                add("Visible Nodes" to accessibilitySnapshot.nodes.size.toString())
-            }
         }
 
         _captureContext.value = ScreenCaptureContext(
             id = "cap-${UUID.randomUUID().toString().take(8)}",
-            sourceApp = accessibilitySnapshot?.packageName ?: "Android Display Frame",
+            sourceApp = "Android Display Frame (View-Only)",
             resolution = "$width × $height",
             capturedAtLabel = "Captured $timeLabel",
             summary = summary,
             extractedKeyValues = keyValues,
-            detectedUiElements = accessibilitySnapshot?.nodes.orEmpty(),
+            detectedUiElements = emptyList(),
             isExplicitVisibleSession = true,
         )
         _isSessionActive.value = false
     }
 
-    fun clearCapture() {
-        _captureContext.value = JarvisSampleCatalog.initialEmptyScreenCapture()
+    fun stopActiveCapture() {
+        runCatching {
+            val stopIntent = Intent(context, ScreenCaptureService::class.java).apply {
+                action = ScreenCaptureService.ACTION_STOP_CAPTURE
+            }
+            context.startService(stopIntent)
+        }
         _isSessionActive.value = false
+    }
+
+    fun clearCapture() {
+        stopActiveCapture()
+        _captureContext.value = JarvisSampleCatalog.initialEmptyScreenCapture()
     }
 }

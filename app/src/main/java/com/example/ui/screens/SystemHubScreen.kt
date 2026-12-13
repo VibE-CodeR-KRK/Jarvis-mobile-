@@ -101,7 +101,7 @@ fun SystemHubScreen(
                 SystemDirectoryRow(
                     icon = Icons.Outlined.Psychology,
                     title = "Memory Manager",
-                    summary = "${state.memoryFacts.size} facts · ${state.conversations.size} threads in Room FTS4",
+                    summary = "Deferred in V1 · ${state.memoryFacts.size} local notes · ${state.conversations.size} threads",
                     onClick = onOpenMemory,
                     testTag = "system_nav_memory",
                 )

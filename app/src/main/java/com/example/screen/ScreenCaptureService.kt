@@ -61,11 +61,19 @@ class ScreenCaptureService : Service() {
             return START_NOT_STICKY
         }
 
+        val stopPendingIntent = android.app.PendingIntent.getService(
+            this,
+            NOTIFICATION_ID,
+            Intent(this, ScreenCaptureService::class.java).apply { action = ACTION_STOP_CAPTURE },
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        )
+
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("JARVIS Screen Intelligence")
-            .setContentText("Capturing single frame on user request")
+            .setContentTitle("PALM Screen View (Active)")
+            .setContentText("View-only single-frame capture requested by you")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
+            .addAction(0, "Stop", stopPendingIntent)
             .build()
 
         try {

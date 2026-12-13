@@ -75,13 +75,22 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "JARVIS // LOCAL CORE",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "PALM",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "The Power of AI in Your Palm",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     TelemetryPill(
-                        label = if (state.offlineOnly) "OFFLINE ENFORCED" else "DOWNLOADS PERMITTED",
+                        label = if (state.offlineOnly) "OFFLINE DEFAULT" else "DOWNLOADS ON",
                         accentColor = if (state.offlineOnly) NominalGreen else CautionAmber,
                     )
                 }
@@ -107,7 +116,7 @@ fun HomeScreen(
         if (!state.isNativeLlamaAvailable) {
             item {
                 PrototypeDisclosureBanner(
-                    text = "Native libjarvis_llama.so is not packaged in this build (Android NDK + third_party/llama.cpp required). Room persistence, downloads, hardware probes, MediaProjection, Accessibility, and on-device Voice APIs are active.",
+                    text = "Native libjarvis_llama.so is not packaged in this build (Android NDK + third_party/llama.cpp required). Local storage, verified downloads, hardware probes, view-only MediaProjection, and on-device Voice APIs are active.",
                 )
             }
         }
@@ -270,8 +279,8 @@ fun HomeScreen(
                 ) {
                     CompactSubsystemRow(
                         icon = Icons.Outlined.ScreenshotMonitor,
-                        title = "Screen Context",
-                        meta = if (state.screenCapture.isExplicitVisibleSession) "Frame ready" else "MediaProjection idle",
+                        title = "Screen View",
+                        meta = if (state.screenCapture.isExplicitVisibleSession) "Frame ready" else "View-only idle",
                         onClick = onOpenAgent,
                         testTag = "home_screen_tile",
                     )

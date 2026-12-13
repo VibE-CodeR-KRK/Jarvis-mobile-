@@ -169,7 +169,7 @@ fun ChatScreen(
             FilterChip(
                 selected = state.injectMemoryContext,
                 onClick = onToggleMemoryInjection,
-                label = { Text("FTS4 Memory (${state.memoryFacts.size})") },
+                label = { Text("Local Notes (${state.memoryFacts.size})") },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Memory,
@@ -305,7 +305,7 @@ fun ChatScreen(
                 onValueChange = { inputText = it },
                 placeholder = {
                     Text(
-                        text = if (state.activeModel != null) "Ask JARVIS locally..." else "Load a GGUF model first...",
+                        text = if (state.activeModel != null) "Ask PALM locally..." else "Load a GGUF model first...",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 },

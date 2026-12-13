@@ -42,7 +42,6 @@ fun PermissionsScreen(
     state: JarvisUiState,
     onBack: () -> Unit,
     onRefreshPermissions: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
     createMediaProjectionIntent: () -> Intent,
     onMediaProjectionResult: (Int, Intent?) -> Unit,
     modifier: Modifier = Modifier,
@@ -92,7 +91,7 @@ fun PermissionsScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "MIUI battery optimization may suspend long GGUF downloads or unbind AccessibilityService. Set JARVIS Battery Saver to 'No restrictions' in App Info if needed.",
+                            text = "MIUI battery optimization may suspend long GGUF downloads. Set PALM Battery Saver to 'No restrictions' in App Info if needed.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -142,7 +141,6 @@ fun PermissionsScreen(
                                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         }
                                     }
-                                    "perm_accessibility" -> onOpenAccessibilitySettings()
                                     "perm_mediaprojection" -> projectionLauncher.launch(createMediaProjectionIntent())
                                 }
                             },
@@ -150,8 +148,7 @@ fun PermissionsScreen(
                         ) {
                             Text(
                                 when (perm.id) {
-                                    "perm_accessibility" -> if (isGranted) "OS Settings" else "Enable"
-                                    "perm_mediaprojection" -> "Test Capture"
+                                    "perm_mediaprojection" -> "Request View"
                                     "perm_notifications" -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) "Auto (API <33)" else if (isGranted) "Granted" else "Grant"
                                     else -> if (isGranted) "Granted" else "Grant"
                                 }

@@ -40,7 +40,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.example.agent.LaunchableAppEntry
 import com.example.domain.model.AgentActionLog
 import com.example.domain.model.AgentStepStatus
 import com.example.ui.JarvisUiState
@@ -57,11 +56,9 @@ fun AgentScreen(
     state: JarvisUiState,
     createMediaProjectionIntent: () -> Intent,
     onMediaProjectionResult: (Int, Intent?) -> Unit,
+    onStopScreenCapture: () -> Unit,
     onClearScreenCapture: () -> Unit,
     onAskAboutScreenInChat: () -> Unit,
-    onReadVisibleUiTree: () -> Unit,
-    onQueueLaunchApp: (LaunchableAppEntry) -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
     onApproveAction: (AgentActionLog) -> Unit,
     onDenyAction: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -97,14 +94,14 @@ fun AgentScreen(
     ) {
         item {
             SectionHeader(
-                title = "Agent & Screen",
-                subtitle = "MediaProjection capture + AccessibilityService execution",
+                title = "Screen & Privacy",
+                subtitle = "View-only MediaProjection · No device control in PALM V1",
             )
         }
 
-        // Real MediaProjection Screen Intelligence Card
+        // View-only MediaProjection Screen Understanding Card
         item {
-            HairlineCard(highlighted = state.screenCapture.isExplicitVisibleSession) {
+            HairlineCard(highlighted = state.isScreenSessionActive || state.screenCapture.isExplicitVisibleSession) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -113,25 +110,28 @@ fun AgentScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Outlined.ScreenshotMonitor,
-                            contentDescription = "Screen intelligence",
+                            contentDescription = "View-only screen capture",
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Screen Intelligence",
+                            text = "Screen View (MediaProjection)",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
                     TelemetryPill(
                         label = when {
-                            state.isScreenSessionActive -> "CAPTURING"
+                            state.isScreenSessionActive -> "SHARING ACTIVE"
                             state.screenCapture.isExplicitVisibleSession -> "FRAME READY"
                             else -> "IDLE"
                         },
-                        accentColor = if (state.screenCapture.isExplicitVisibleSession) NominalGreen
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        accentColor = when {
+                            state.isScreenSessionActive -> CautionAmber
+                            state.screenCapture.isExplicitVisibleSession -> NominalGreen
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
 
@@ -148,48 +148,37 @@ fun AgentScreen(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
 
-                if (state.screenCapture.detectedUiElements.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.small)
-                            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.small)
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "Extracted Accessible UI Nodes (${state.screenCapture.detectedUiElements.size})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        state.screenCapture.detectedUiElements.take(8).forEach { node ->
-                            Text(
-                                text = "• [${node.role}] ${node.label} ${node.boundsSummary}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Button(
-                        onClick = { mediaProjectionLauncher.launch(createMediaProjectionIntent()) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("agent_toggle_capture_button"),
-                    ) {
-                        Text("Capture Screen")
+                    if (state.isScreenSessionActive) {
+                        Button(
+                            onClick = onStopScreenCapture,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("screen_stop_sharing_button"),
+                        ) {
+                            Text("Stop Sharing")
+                        }
+                    } else {
+                        Button(
+                            onClick = { mediaProjectionLauncher.launch(createMediaProjectionIntent()) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("agent_toggle_capture_button"),
+                        ) {
+                            Text("Capture Screen")
+                        }
                     }
                     if (state.screenCapture.isExplicitVisibleSession) {
                         OutlinedButton(
@@ -198,7 +187,10 @@ fun AgentScreen(
                         ) {
                             Text("Ask Chat")
                         }
-                        OutlinedButton(onClick = onClearScreenCapture) {
+                        OutlinedButton(
+                            onClick = onClearScreenCapture,
+                            modifier = Modifier.testTag("screen_clear_button"),
+                        ) {
                             Text("Clear")
                         }
                     }
@@ -206,7 +198,7 @@ fun AgentScreen(
             }
         }
 
-        // Accessibility Service & Real Launchable App Actions
+        // Clear V1 Privacy & Scope Matrix Card
         item {
             HairlineCard {
                 Row(
@@ -215,66 +207,24 @@ fun AgentScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "AccessibilityService",
+                        text = "PALM V1 Scope & Safety",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     TelemetryPill(
-                        label = if (state.isAccessibilityEnabled) "ENABLED IN OS" else "DISABLED",
-                        accentColor = if (state.isAccessibilityEnabled) NominalGreen else CautionAmber,
+                        label = "VIEW-ONLY",
+                        accentColor = NominalGreen,
                     )
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Only inspects non-password nodes when enabled by the user in Android Settings. Sensitive actions require explicit confirmation.",
+                    text = "• Accessibility device control (taps, swipes, typing, silent UI tree scraping) is removed from V1.\n" +
+                        "• Screen capture is single-frame, per-session consent via Android MediaProjection with a persistent notification and Stop action.\n" +
+                        "• Local inference is default; nothing leaves your device unless you explicitly start a download.\n" +
+                        "• PDF / document selection and full persistent memory edit/export controls are planned for future releases.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = onReadVisibleUiTree,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("agent_queue_readonly"),
-                    ) {
-                        Text("Inspect UI Tree")
-                    }
-                    if (!state.isAccessibilityEnabled) {
-                        Button(
-                            onClick = onOpenAccessibilitySettings,
-                            modifier = Modifier.testTag("agent_open_a11y_settings"),
-                        ) {
-                            Text("Enable in Settings")
-                        }
-                    }
-                }
-
-                if (state.launchableApps.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Installed Apps (Confirmed Launch Gate)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        state.launchableApps.take(2).forEach { appEntry ->
-                            OutlinedButton(
-                                onClick = { onQueueLaunchApp(appEntry) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Open ${appEntry.label}", maxLines = 1)
-                            }
-                        }
-                    }
-                }
             }
         }
 

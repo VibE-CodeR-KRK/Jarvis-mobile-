@@ -235,7 +235,7 @@ class LlamaCppInferenceRuntime(
             templateHint: String?,
         ): String {
             val systemContext = buildString {
-                append("You are JARVIS, an offline local Android assistant.")
+                append("You are PALM, a private offline-first Android AI assistant.")
                 if (memories.isNotEmpty()) {
                     append("\nRelevant local memory:\n")
                     memories.forEach { append("- ${it.keyLabel}: ${it.content}\n") }

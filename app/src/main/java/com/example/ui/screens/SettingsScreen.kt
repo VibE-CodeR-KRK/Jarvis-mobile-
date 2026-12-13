@@ -59,23 +59,23 @@ fun SettingsScreen(
                 HairlineCard {
                     ToggleRow(
                         title = "Enforce Offline-Only Mode",
-                        subtitle = "Blocks model downloads as well as any remote traffic. Local SAF .gguf import remains active.",
+                        subtitle = "Default ON. Blocks all downloads and network requests; no conversations, files, or screen frames leave the device. Local SAF .gguf import remains active.",
                         checked = state.offlineOnly,
                         onCheckedChange = onSetOfflineOnly,
                         testTag = "settings_offline_switch",
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     ToggleRow(
-                        title = "Confirm Sensitive Agent Actions",
-                        subtitle = "Always pause before launching apps or performing Accessibility actions.",
+                        title = "Confirm App Launches",
+                        subtitle = "Accessibility device control is removed in PALM V1. Pause for confirmation before opening other apps.",
                         checked = state.requireAgentConfirmation,
                         onCheckedChange = onSetRequireAgentConfirm,
                         testTag = "settings_agent_confirm_switch",
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     ToggleRow(
-                        title = "Dark-First Obsidian Interface",
-                        subtitle = "Recommended for OLED readability and low power draw.",
+                        title = "Dark Charcoal Theme",
+                        subtitle = "Toggle between PALM deep charcoal/navy dark mode and matching light mode.",
                         checked = state.darkTheme,
                         onCheckedChange = onSetDarkTheme,
                         testTag = "settings_dark_theme_switch",

@@ -43,22 +43,29 @@ private val JarvisDarkColorScheme = darkColorScheme(
     onErrorContainer = AlertRed,
 )
 
-private val ColorContainerLight = androidx.compose.ui.graphics.Color(0xFFE0F2FE)
-
 private val JarvisLightColorScheme = lightColorScheme(
     primary = LightCyanAccent,
     onPrimary = LightSurface,
-    primaryContainer = ColorContainerLight,
+    primaryContainer = LightCyanContainer,
     onPrimaryContainer = LightCyanAccent,
     secondary = LightTextSecondary,
     onSecondary = LightSurface,
+    secondaryContainer = LightElevated,
+    onSecondaryContainer = LightTextPrimary,
+    tertiary = NominalGreen,
+    onTertiary = LightSurface,
     background = LightBg,
     onBackground = LightTextPrimary,
     surface = LightSurface,
     onSurface = LightTextPrimary,
     surfaceVariant = LightContainer,
     onSurfaceVariant = LightTextSecondary,
+    surfaceContainerLowest = LightSurface,
+    surfaceContainerLow = LightBg,
+    surfaceContainer = LightSurface,
+    surfaceContainerHigh = LightContainer,
     outline = LightBorder,
+    outlineVariant = LightBorder,
     error = AlertRed,
     onError = LightSurface,
 )

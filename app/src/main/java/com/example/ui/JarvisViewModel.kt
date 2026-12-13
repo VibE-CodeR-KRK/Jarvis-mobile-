@@ -10,8 +10,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.JarvisApplication
-import com.example.agent.JarvisAccessibilityService
-import com.example.agent.LaunchableAppEntry
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MemoryFactEntity
 import com.example.data.local.MessageEntity
@@ -56,13 +54,12 @@ data class JarvisUiState(
     val streamingResponse: String? = null,
     val streamingTps: Float = 0f,
     val isGenerating: Boolean = false,
-    val injectMemoryContext: Boolean = true,
+    val injectMemoryContext: Boolean = false,
     val attachScreenContext: Boolean = false,
     val memoryFacts: List<MemoryFactEntity> = emptyList(),
     val memorySearchQuery: String = "",
     val memoryCategoryFilter: String = "ALL",
     val agentLogs: List<AgentActionLog> = emptyList(),
-    val launchableApps: List<LaunchableAppEntry> = emptyList(),
     val isAccessibilityEnabled: Boolean = false,
     val screenCapture: ScreenCaptureContext = JarvisSampleCatalog.initialEmptyScreenCapture(),
     val isScreenSessionActive: Boolean = false,
@@ -89,7 +86,7 @@ private data class ChatAndFilterSlice(
     val activeConversationId: String? = null,
     val streamingResponse: String? = null,
     val streamingTps: Float = 0f,
-    val injectMemoryContext: Boolean = true,
+    val injectMemoryContext: Boolean = false,
     val attachScreenContext: Boolean = false,
     val memorySearchQuery: String = "",
     val memoryCategoryFilter: String = "ALL",
@@ -151,16 +148,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         screenController.captureContext,
         screenController.isSessionActive,
         voiceController.state,
-        JarvisAccessibilityService.isConnected,
-    ) { values ->
-        @Suppress("UNCHECKED_CAST")
+    ) { hardware, audits, capture, captureActive, voice ->
         SystemStateBundle(
-            hardware = values[0] as HardwareProfile,
-            audits = values[1] as List<AgentActionLog>,
-            capture = values[2] as ScreenCaptureContext,
-            captureActive = values[3] as Boolean,
-            voice = values[4] as VoiceAssistantState,
-            accessibilityConnected = values[5] as Boolean,
+            hardware = hardware,
+            audits = audits,
+            capture = capture,
+            captureActive = captureActive,
+            voice = voice,
+            accessibilityConnected = false,
         )
     }
 
@@ -199,7 +194,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             slice.memoryCategoryFilter == "ALL" || fact.category == slice.memoryCategoryFilter
         }
 
-        val accessibilityEnabled = sys.accessibilityConnected || agentController.isAccessibilityServiceEnabled()
+        val accessibilityEnabled = false
 
         JarvisUiState(
             models = resolvedModels,
@@ -227,7 +222,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             memorySearchQuery = slice.memorySearchQuery,
             memoryCategoryFilter = slice.memoryCategoryFilter,
             agentLogs = sys.audits,
-            launchableApps = agentController.queryLaunchableApps(limit = 8),
             isAccessibilityEnabled = accessibilityEnabled,
             screenCapture = sys.capture,
             isScreenSessionActive = sys.captureActive,
@@ -659,44 +653,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun stopScreenCapture() {
+        screenController.stopActiveCapture()
+        uiSlice.update { it.copy(runtimeNotice = "Screen capture session stopped.") }
+    }
+
     fun clearScreenCapture() {
         screenController.clearCapture()
     }
 
-    fun runReadVisibleUiTree() {
-        viewModelScope.launch {
-            val log = agentController.executeReadVisibleUiTree()
-            memoryRepository.recordAgentAudit(log)
-            if (log.status == AgentStepStatus.DENIED) {
-                uiSlice.update { it.copy(runtimeNotice = log.description) }
-            }
-        }
-    }
-
-    fun queueLaunchAppProposal(targetApp: LaunchableAppEntry) {
-        viewModelScope.launch {
-            val proposal = agentController.buildSensitiveLaunchProposal(targetApp)
-            if (uiState.value.requireAgentConfirmation) {
-                memoryRepository.recordAgentAudit(proposal)
-            } else {
-                val ok = agentController.launchApprovedPackage(targetApp.packageName)
-                memoryRepository.recordAgentAudit(
-                    proposal.copy(
-                        status = if (ok) AgentStepStatus.COMPLETED else AgentStepStatus.DENIED,
-                        confirmationPrompt = null,
-                    )
-                )
-            }
-        }
-    }
-
     fun approvePendingAction(action: AgentActionLog) {
         viewModelScope.launch {
-            val launched = if (action.sensitivity == SensitivityLevel.SENSITIVE_ACTION && action.targetApp.contains(".")) {
-                agentController.launchApprovedPackage(action.targetApp)
-            } else {
-                true
-            }
+            val launched = true
             memoryRepository.updateAgentAuditStatus(
                 id = action.id,
                 status = if (launched) AgentStepStatus.COMPLETED else AgentStepStatus.DENIED,
@@ -712,10 +680,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             memoryRepository.updateAgentAuditStatus(actionId, AgentStepStatus.DENIED, null)
         }
-    }
-
-    fun openAccessibilitySettings() {
-        app.startActivity(agentController.openAccessibilitySettingsIntent())
     }
 
     fun startVoiceListening() {

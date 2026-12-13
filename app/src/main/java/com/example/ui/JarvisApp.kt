@@ -77,7 +77,7 @@ private val topLevelDestinations = listOf(
     TopLevelNavItem(JarvisRoutes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
     TopLevelNavItem(JarvisRoutes.CHAT, "Chat", Icons.AutoMirrored.Filled.Chat, Icons.AutoMirrored.Outlined.Chat),
     TopLevelNavItem(JarvisRoutes.MODELS, "Models", Icons.Filled.Memory, Icons.Outlined.Memory),
-    TopLevelNavItem(JarvisRoutes.AGENT, "Agent", Icons.Filled.AutoAwesomeMosaic, Icons.Outlined.AutoAwesomeMosaic),
+    TopLevelNavItem(JarvisRoutes.AGENT, "Screen", Icons.Filled.AutoAwesomeMosaic, Icons.Outlined.AutoAwesomeMosaic),
     TopLevelNavItem(JarvisRoutes.SYSTEM, "System", Icons.Filled.Tune, Icons.Outlined.Tune),
 )
 
@@ -213,6 +213,7 @@ fun JarvisApp(
                         state = state,
                         createMediaProjectionIntent = viewModel::createMediaProjectionIntent,
                         onMediaProjectionResult = viewModel::onMediaProjectionResult,
+                        onStopScreenCapture = viewModel::stopScreenCapture,
                         onClearScreenCapture = viewModel::clearScreenCapture,
                         onAskAboutScreenInChat = {
                             if (!state.attachScreenContext) {
@@ -221,9 +222,6 @@ fun JarvisApp(
                             navigateTopLevel(JarvisRoutes.CHAT)
                             viewModel.sendPrompt("Summarize the active visible screen snapshot.")
                         },
-                        onReadVisibleUiTree = viewModel::runReadVisibleUiTree,
-                        onQueueLaunchApp = viewModel::queueLaunchAppProposal,
-                        onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                         onApproveAction = viewModel::approvePendingAction,
                         onDenyAction = viewModel::denyPendingAction,
                     )
@@ -275,7 +273,6 @@ fun JarvisApp(
                         state = state,
                         onBack = { navController.popBackStack() },
                         onRefreshPermissions = viewModel::refreshOsPermissions,
-                        onOpenAccessibilitySettings = viewModel::openAccessibilitySettings,
                         createMediaProjectionIntent = viewModel::createMediaProjectionIntent,
                         onMediaProjectionResult = viewModel::onMediaProjectionResult,
                     )

@@ -1,6 +1,6 @@
 {
-  "name": "JARVIS Mobile",
-  "description": "Local-first Android AI assistant and modular on-device agent prototype.",
+  "name": "PALM",
+  "description": "The Power of AI in Your Palm — private, offline-first Android AI assistant.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

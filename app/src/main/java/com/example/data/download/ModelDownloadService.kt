@@ -107,7 +107,7 @@ class ModelDownloadService : Service() {
 
     private fun buildNotification(text: String, progressPct: Int, modelId: String) =
         NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("JARVIS Model Download")
+            .setContentTitle("PALM Model Download")
             .setContentText(text)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
