@@ -17,6 +17,7 @@ import com.example.domain.model.QuantizationLevel
 import com.example.domain.model.RuntimeBackend
 import com.example.runtime.SystemTelemetryReader
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -24,6 +25,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 import android.app.ForegroundServiceStartNotAllowedException
 import android.os.Build
@@ -46,6 +49,9 @@ class ModelStorageRepository(
     private val modelsDir: File
         get() = File(context.filesDir, "models").apply { mkdirs() }
 
+    private val activeDownloadTokens = ConcurrentHashMap<String, Long>()
+    private val nextDownloadToken = AtomicLong(0L)
+
     val models: Flow<List<LocalModelSpec>> = installedModelDao.observeAll().map { entities ->
         entities.map { it.toDomain() }
     }
@@ -62,7 +68,30 @@ class ModelStorageRepository(
             )
         } else {
             val current = installedModelDao.getAllSnapshot()
+            val byId = current.associateBy { it.id }
             val now = System.currentTimeMillis()
+            // Ensure new curated models exist and unstarted curated entries pick up verified metadata
+            JarvisSampleCatalog.curatedModels().forEach { curated ->
+                val existing = byId[curated.id]
+                if (existing == null) {
+                    installedModelDao.upsert(curated.toEntity(now))
+                } else if (existing.downloadState == ModelDownloadState.NOT_DOWNLOADED.name &&
+                    (existing.downloadUrl != curated.downloadUrl || existing.expectedSha256 != curated.expectedSha256 || existing.expectedBytes != curated.expectedBytes)
+                ) {
+                    installedModelDao.upsert(
+                        existing.copy(
+                            displayName = curated.displayName,
+                            fileSizeGb = curated.fileSizeGb,
+                            estimatedRamGb = curated.estimatedRamGb,
+                            downloadUrl = curated.downloadUrl,
+                            expectedSha256 = curated.expectedSha256,
+                            expectedBytes = curated.expectedBytes,
+                            notes = curated.notes,
+                            updatedAt = now,
+                        )
+                    )
+                }
+            }
             current.forEach { entity ->
                 if (entity.downloadState == ModelDownloadState.INSTALLED.name) {
                     val path = entity.localFilePath
@@ -81,21 +110,25 @@ class ModelStorageRepository(
                             expectedBytes = entity.expectedBytes,
                             state = ModelDownloadState.NOT_DOWNLOADED.name,
                             partialPath = null,
-                            errorMessage = "Installed weights failed startup integrity check.",
+                            errorMessage = "Installed model file needs to be downloaded or imported again.",
                             updatedAt = now,
                         )
                     }
                 } else if (entity.downloadState == ModelDownloadState.DOWNLOADING.name ||
-                    entity.downloadState == ModelDownloadState.VERIFYING_SHA256.name
+                    entity.downloadState == ModelDownloadState.VERIFYING_SHA256.name ||
+                    entity.downloadState == ModelDownloadState.QUEUED.name
                 ) {
-                    val partialBytes = entity.partialFilePath?.let { File(it).takeIf(File::exists)?.length() } ?: 0L
+                    val fallbackPartial = runCatching { confinedModelFile("${sanitizeModelId(entity.id)}.part") }.getOrNull()
+                    val resolvedPartial = entity.partialFilePath?.let(::File)?.takeIf(File::exists)
+                        ?: fallbackPartial?.takeIf(File::exists)
+                    val partialBytes = resolvedPartial?.length() ?: 0L
                     installedModelDao.updateDownloadProgress(
                         id = entity.id,
                         downloadedBytes = partialBytes,
                         expectedBytes = entity.expectedBytes,
                         state = ModelDownloadState.CANCELLED.name,
-                        partialPath = entity.partialFilePath,
-                        errorMessage = "Previous download interrupted; resume available.",
+                        partialPath = resolvedPartial?.absolutePath ?: fallbackPartial?.absolutePath,
+                        errorMessage = "Download paused. Tap Resume to pick up where you left off.",
                         updatedAt = now,
                     )
                 }
@@ -211,22 +244,22 @@ class ModelStorageRepository(
     fun checkPreflight(spec: LocalModelSpec, offlineOnly: Boolean): DownloadPreflightResult {
         if (offlineOnly) {
             return DownloadPreflightResult.BlockedOfflineMode(
-                "Offline-Only Mode is enforced. Disable Offline-Only in Settings or import a local GGUF file."
+                "Offline mode is on. Allow this download or import a local file in Settings > Advanced."
             )
         }
         if (spec.downloadUrl.trim().toHttpUrlOrNull()?.isHttps != true) {
             return DownloadPreflightResult.InvalidMetadata(
-                "A verified HTTPS download URL is required (no hardcoded unverified mirror URLs)."
+                "A secure HTTPS download address is required. Check the address and try again."
             )
         }
         val sha = spec.expectedSha256.trim().lowercase()
         if (sha.length != 64 || !sha.all { it in '0'..'9' || it in 'a'..'f' }) {
             return DownloadPreflightResult.InvalidMetadata(
-                "A 64-character SHA-256 checksum is required before downloading."
+                "A valid 64-character file checksum is required before downloading."
             )
         }
         val requiredBytes = (if (spec.expectedBytes > 0L) spec.expectedBytes else (spec.fileSizeGb * 1024f * 1024f * 1024f).toLong())
-        val safetyMarginBytes = 1_073_741_824L // 1 GiB minimum free margin for SQLite + Android stability
+        val safetyMarginBytes = JarvisSampleCatalog.MIN_FREE_STORAGE_MARGIN_BYTES
         val availableBytes = telemetryProvider.readFreeStorageBytes()
         if (availableBytes > 0L && availableBytes < requiredBytes + safetyMarginBytes) {
             return DownloadPreflightResult.InsufficientStorage(
@@ -258,6 +291,9 @@ class ModelStorageRepository(
         }
         val destFile = confinedModelFile("$safeId${format.extension}")
 
+        val token = nextDownloadToken.incrementAndGet()
+        activeDownloadTokens[entity.id] = token
+
         installedModelDao.updateDownloadProgress(
             id = entity.id,
             downloadedBytes = if (partialFile.exists()) partialFile.length() else 0L,
@@ -287,7 +323,7 @@ class ModelStorageRepository(
                         errorMessage = null,
                         updatedAt = System.currentTimeMillis(),
                     )
-                    onNotifyProgress("${entity.displayName} ($pct%)", pct)
+                    onNotifyProgress("${JarvisSampleCatalog.friendlyNameFor(entity.toDomain())} ($pct%)", pct)
                 },
             )
 
@@ -315,10 +351,12 @@ class ModelStorageRepository(
                     )
                 }
 
-                DownloadOutcome.Cancelled -> markCancelled(entity.id)
+                DownloadOutcome.Cancelled -> markCancelledIfCurrent(entity.id, token)
             }
         } catch (_: kotlinx.coroutines.CancellationException) {
-            markCancelled(entity.id)
+            withContext(NonCancellable) {
+                markCancelledIfCurrent(entity.id, token)
+            }
         } catch (e: Exception) {
             installedModelDao.updateDownloadProgress(
                 id = entity.id,
@@ -326,32 +364,49 @@ class ModelStorageRepository(
                 expectedBytes = entity.expectedBytes,
                 state = ModelDownloadState.FAILED.name,
                 partialPath = if (partialFile.exists()) partialFile.absolutePath else null,
-                errorMessage = e.message ?: "Download failed.",
+                errorMessage = e.message ?: "Download failed. Check your connection and try again.",
                 updatedAt = System.currentTimeMillis(),
             )
+        } finally {
+            activeDownloadTokens.remove(entity.id, token)
         }
     }
 
-    suspend fun markCancelled(modelId: String) {
-        val entity = installedModelDao.getById(modelId) ?: return
-        val partialBytes = entity.partialFilePath?.let { File(it).takeIf(File::exists)?.length() } ?: 0L
+    private suspend fun markCancelledIfCurrent(modelId: String, token: Long) {
+        if (activeDownloadTokens[modelId] != token) return
+        markCancelled(modelId)
+    }
+
+    suspend fun markCancelled(modelId: String) = withContext(NonCancellable) {
+        val entity = installedModelDao.getById(modelId) ?: return@withContext
+        if (entity.downloadState == ModelDownloadState.INSTALLED.name) return@withContext
+        val fallbackPartial = runCatching { confinedModelFile("${sanitizeModelId(modelId)}.part") }.getOrNull()
+        val resolvedPartial = entity.partialFilePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf(File::exists)
+            ?: fallbackPartial?.takeIf(File::exists)
+        val partialBytes = resolvedPartial?.length() ?: 0L
         installedModelDao.updateDownloadProgress(
             id = modelId,
             downloadedBytes = partialBytes,
             expectedBytes = entity.expectedBytes,
             state = ModelDownloadState.CANCELLED.name,
-            partialPath = entity.partialFilePath,
-            errorMessage = "Download paused/cancelled; partial bytes retained for resume.",
+            partialPath = resolvedPartial?.absolutePath ?: fallbackPartial?.absolutePath,
+            errorMessage = "Download paused. Tap Resume to pick up where you left off.",
             updatedAt = System.currentTimeMillis(),
         )
     }
 
-    fun requestCancelDownload(modelId: String) {
-        context.startService(ModelDownloadService.cancelIntent(context, modelId))
+    fun requestCancelDownload(modelId: String): Boolean {
+        return runCatching {
+            context.startService(ModelDownloadService.cancelIntent(context, modelId))
+            true
+        }.getOrDefault(false)
     }
 
-    fun cancelAllActiveDownloads() {
-        context.startService(ModelDownloadService.cancelAllIntent(context))
+    fun cancelAllActiveDownloads(): Boolean {
+        return runCatching {
+            context.startService(ModelDownloadService.cancelAllIntent(context))
+            true
+        }.getOrDefault(false)
     }
 
     /**

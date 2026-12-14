@@ -10,44 +10,60 @@ Primary reference device: **Xiaomi Mi 10T (Snapdragon 865, 8 GB physical LPDDR5 
 
 ---
 
-## PALM in Action
+## What's New (PALM V2 — Phase 1)
 
-PALM brings private, offline-first AI to Android, with local model support, chat, memory and agent capabilities.
+- **One-tap first launch:** On first launch (when no model is installed), PALM checks real physical RAM and free storage, recommends **one** model that fits, and offers a single **Download and start** button — then loads it and opens **Chat** automatically.
+- **Simple 3-tab interface:** Bottom navigation is now **Chat**, **Models**, and **Settings**. Technical options (`n_ctx`, KV cache quantization, custom HTTPS URL / local `.gguf` import, system monitor, permissions, and read-only audit log) moved under **Settings → Advanced** (and linked from the bottom of **Models**). Screen capture and the unused audit confirmation toggle are removed from the main UI.
+- **Curated verified catalog:** Friendly names (**Fast**, **Balanced**, **Smart**) backed by commit-pinned Hugging Face URLs, exact byte sizes, and LFS SHA-256 checksums. Models that exceed physical RAM limits, free RAM, or free storage (keeping a 1 GiB safety margin) are disabled with a plain-language reason.
+- **Single-download offline exception:** Offline mode stays **ON** by default. Tapping download while offline asks **Allow this download?** and permits **only that download** without turning offline mode off.
+- **Multi-turn chat & longer replies (`PALM-fixes-1-3`):** Chat now includes earlier turns (trimming the oldest when they no longer fit), raises the reply token limit from 512 to 1024 with a `"continue"` notice when hit, and avoids dropping streamed reply text when the UI lags behind the model.
+- **Download cancel & streaming fixes:** Cancelling a download now runs inside `NonCancellable` with per-download tokens and `previousJob.cancelAndJoin()` so it always leaves a resumable `CANCELLED` state without overwriting a finished or newly resumed download. Streaming tokens attach at the outermost state layer so Room queries, permission IPC checks, and runtime policy updates never fire per token.
 
 ---
 
-## Feature & Release Status (PALM V1)
+## Feature & Release Status
 
 | Capability | Status | Details |
 | --- | --- | --- |
+| **One-Tap Setup & Simple 3-Tab UI** | **Implemented (Phase 1)** | `Chat` (start screen), `Models`, `Settings` tabs; first-launch recommendation with **Download and start**, automatic load + jump to Chat, plain-language copy and errors with next steps. |
 | **Core Architecture & Telemetry** | **Implemented** | `JarvisApplication`, `MemoryPressureObserver` (`onTrimMemory`), live `HardwareTelemetryProvider` (`ActivityManager.MemoryInfo` physical RAM only, `PowerManager` thermal status, `BatteryManager` temperature, `StatFs`), `allowBackup="false"`, backup exclusions. |
-| **Model Storage & Verified Downloads** | **Implemented** | App-private `filesDir/models/`, `ResumableModelDownloader` (`OkHttp` HTTP `Range` resume, HTTPS-only + redirect-downgrade protection, GGUF header/architecture validation, exact byte + SHA-256 verification), `ModelDownloadService` (`dataSync`), SAF `OpenDocument` `.gguf` import, `StatFs` 1 GiB safety margin preflight. |
-| **Local Chat & Room Persistence** | **Implemented** | Room v2 (`jarvis_local.db`, exported schema `2.json`, `MIGRATION_1_2`) with FTS4 search, individual thread deletion, and full local wipe. |
+| **Model Storage & Verified Downloads** | **Implemented** | App-private `filesDir/models/`, `ResumableModelDownloader` (`OkHttp` HTTP `Range` resume, HTTPS-only + redirect-downgrade protection, GGUF header/architecture validation, exact byte + SHA-256 verification), `ModelDownloadService` (`dataSync`), SAF `OpenDocument` `.gguf` import (in **Advanced**), `StatFs` 1 GiB safety margin preflight, resumable cancellation fix. |
+| **Local Chat & Room Persistence** | **Implemented** | Room v2 (`jarvis_local.db`, exported schema `2.json`, `MIGRATION_1_2`) with FTS4 search, multi-turn history trimming (`ChatHistory`), 1024-token reply limit with `"continue"` hint, individual thread deletion, and full local wipe. |
 | **Offline Voice (STT / TTS)** | **Implemented (OS-dependent)** | Runtime `RECORD_AUDIO`, Android 12+ `SpeechRecognizer.createOnDeviceSpeechRecognizer`, and offline-only `TextToSpeech` (`!isNetworkConnectionRequired`). Cloud STT fallback is blocked. Wake-word detection is not bundled. |
-| **Screen Understanding (View-Only)** | **Implemented (Per-session consent)** | Single-frame Android `MediaProjection` via `ScreenCaptureService` (`FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION`) with explicit consent, visible active notification **with Stop action**, in-app **Stop Sharing** button, `FLAG_SECURE` blank-frame detection, and immediate projection/bitmap teardown. No taps, swipes, typing, or uploads. |
-| **`llama.cpp` Native Runtime** | **Experimental (NDK build required)** | Kotlin + JNI + CMake (`app/src/main/cpp/llama_jni.cpp`, `CMakeLists.txt`) targeting `ggml-org/llama.cpp` at tag `b5400`. When `libjarvis_llama.so` is absent, PALM reports it honestly with zero simulated fallback. |
+| **`llama.cpp` Native Runtime** | **Implemented (NDK build required)** | Kotlin + JNI + CMake (`app/src/main/cpp/llama_jni.cpp`, `CMakeLists.txt`) targeting `ggml-org/llama.cpp` at tag `b5400`. Native ARM64 APK packages `libjarvis_llama.so` + `libc++_shared.so`. When absent, PALM reports it honestly with zero simulated fallback. |
+| **Advanced Diagnostics & Tuning** | **Implemented (`Settings → Advanced`)** | Context window size (`n_ctx`), KV cache quantization, local `.gguf` import, custom HTTPS + SHA-256 URL download, System Monitor, Permissions & Battery, and read-only Audit Log. |
 | **Light & Dark Themes + Adaptive Icon** | **Implemented** | Deep charcoal/navy foundation (`#0B1117` / `#111822` / `#16202C`) with restrained teal-green accent (`#2DB5A3` dark / `#0F766E` light), matching light palette, custom palm-and-AI-core adaptive launcher icon and 5-density mipmaps. |
-| **Online Search** | **Planned (Opt-in only)** | Not implemented in V1. Offline-only mode defaults to `true`. |
-| **PDF / Document Selection Q&A** | **Planned** | Not implemented in V1. Future scope will be strictly limited to user-selected documents with zero broad storage permissions. |
-| **Persistent AI Memory Auto-Injection** | **Deferred** | Defaults `OFF` in Chat (`injectMemoryContext = false`) until full inspect, edit, export, and delete controls are finalized. Existing local notes remain on-device in Room. |
+| **Online Search** | **Planned (Opt-in only)** | Not implemented yet. Offline-only mode defaults to `true`. |
+| **PDF / Document Selection Q&A** | **Planned** | Not implemented yet. Future scope will be strictly limited to user-selected documents with zero broad storage permissions. |
+| **Persistent AI Memory Auto-Injection** | **Deferred** | Defaults `OFF` in Chat (`injectMemoryContext = false`). Existing local notes remain on-device in Room. |
 | **LiteRT-LM Backend (`.task` / `.tflite`)** | **Deferred** | Isolated behind `LocalInferenceRuntime` (`RuntimeBackend.LITERT_LM`). `.task` models are blocked cleanly until a future release. |
-| **Accessibility-Based Device Control** | **Removed / Deferred Post-V1** | `BIND_ACCESSIBILITY_SERVICE` removed from `AndroidManifest.xml`, `jarvis_accessibility_config.xml` deleted, `clickNodeByText` removed, and UI controls removed. V1 performs zero automated taps, swipes, typing, or silent UI scraping. |
+| **Accessibility-Based Device Control** | **Removed / Deferred** | `BIND_ACCESSIBILITY_SERVICE` removed from `AndroidManifest.xml`, `jarvis_accessibility_config.xml` deleted, `clickNodeByText` removed. Screen capture is removed from the main UI flow. |
 
 ---
 
 ## Supported Model Catalogue
 
-PALM enriches catalog entries with architecture, license, source model-card link, and device compatibility notes via a Kotlin domain overlay keyed by model ID (no Room schema migration required). **No fabricated URLs, checksums, or pre-installed flags are shipped**—users provide a verified HTTPS URL + 64-char SHA-256 checksum or import a local `.gguf` via Android SAF.
+Curated one-tap models are pinned to exact Hugging Face repository commit SHAs with exact byte sizes and LFS SHA-256 digests verified against `https://huggingface.co/api/models/`. No model is pre-installed or pre-loaded.
 
-| Model | Arch | Format | Quant | Disk Size | Est. RAM | License | Source | Mi 10T (8 GB) Fit |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Qwen 2.5 1.5B Instruct | `qwen2` | GGUF | `Q4_K_M` | ~1.05 GB | ~1.45 GB | Apache-2.0 | [Model Card](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct) | Recommended V1 baseline |
-| Qwen 2.5 3B Instruct | `qwen2` | GGUF | `Q4_K_M` | ~1.98 GB | ~2.55 GB | Qwen Research | [Model Card](https://huggingface.co/Qwen/Qwen2.5-3B-Instruct) | Compatible (close heavy apps) |
-| Phi-3.5 Mini Instruct | `phi3` | GGUF | `Q4_K_M` | ~2.39 GB | ~3.10 GB | MIT | [Model Card](https://huggingface.co/microsoft/Phi-3.5-mini-instruct) | Tight (keep `n_ctx <= 4096`) |
-| Gemma 2 2B IT | `gemma2` | `.task` | `INT4` | ~1.45 GB | ~1.95 GB | Gemma Terms | [Model Card](https://huggingface.co/google/gemma-2-2b-it) | Deferred (`LiteRT-LM`) |
-| Qwen 2.5 7B Instruct | `qwen2` | GGUF | `Q4_K_M` | ~4.68 GB | ~5.85 GB | Apache-2.0 | [Model Card](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct) | Exceeds 3.8 GB RAM cap |
+### Curated One-Tap Models
 
-*Physical RAM only:* `HardwareTelemetryProvider` and `LocalModelSpec.evaluateRamFit` strictly read `ActivityManager.MemoryInfo.availMem` and `totalMem`. Virtual RAM / MIUI Memory Extension swap is never counted as physical headroom.
+| Friendly Name | Upstream Model (`Q4_K_M` GGUF) | Commit SHA | Exact Size | Est. RAM | License | Notes |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Fast** | `Qwen/Qwen2.5-0.5B-Instruct-GGUF` | `9217f5db...` | `491,400,032` B (~469 MB) | ~0.9 GB | Apache-2.0 | Quickest replies, lowest memory and storage use. |
+| **Balanced** | `Qwen/Qwen2.5-1.5B-Instruct-GGUF` | `91cad511...` | `1,117,320,736` B (~1.0 GB) | ~1.5 GB | Apache-2.0 | Recommended everyday choice on 8 GB phones. |
+| **Smart** | `Qwen/Qwen2.5-3B-Instruct-GGUF` | `7dabda4d...` | `2,104,932,768` B (~2.0 GB) | ~2.6 GB | **Qwen Research License** *(restricted: non-commercial research use only)* | Best reasoning; close heavy background apps first. |
+
+### Legacy / Advanced Reference Entries (no built-in URL/SHA-256)
+
+Users who want other models can import a local `.gguf` file or enter a verified HTTPS URL + 64-character SHA-256 checksum inside **Settings → Advanced**.
+
+| Model | Format | Est. RAM | License | Fit Notes |
+| --- | --- | --- | --- | --- |
+| Phi-3.5 Mini Instruct | GGUF (`Q4_K_M`) | ~3.1 GB | MIT | Tight fit on 8 GB physical RAM (`n_ctx <= 4096`). |
+| Gemma 2 2B IT | `.task` (`INT4`) | ~2.0 GB | Gemma Terms of Use | Deferred (`LiteRT-LM`). |
+| Qwen 2.5 7B Instruct | GGUF (`Q4_K_M`) | ~5.9 GB | Apache-2.0 | Exceeds default 3.8 GB RAM cap. |
+
+*Physical RAM only:* `HardwareTelemetryProvider`, `LocalModelSpec.evaluateRamFit`, and `JarvisSampleCatalog.evaluateFit` strictly read `ActivityManager.MemoryInfo.availMem` and `totalMem`. Virtual RAM / MIUI Memory Extension swap is never counted as physical headroom.
 
 ---
 
@@ -57,7 +73,7 @@ Do **not** alter the following when updating PALM releases so existing users can
 
 - `applicationId`: `com.aistudio.jarvismobile.qrxkvn`
 - `namespace`: `com.example`
-- Room database name & version: `jarvis_local.db` (version `2`, exported schema preserved)
+- Room database name & version: `jarvis_local.db` (version `2`, exported schema `2.json` preserved)
 - Native library & JNI bindings: `libjarvis_llama.so`
 - Model storage path: `filesDir/models/`
 - Preference keys inside `MemoryRepository`
@@ -70,7 +86,7 @@ Do **not** alter the following when updating PALM releases so existing users can
 `app/src/main/cpp/llama_jni.cpp` targets **`ggml-org/llama.cpp` @ tag `b5400`** (`llama_model_get_vocab`, `llama_tokenize`, `llama_kv_self_clear`, `llama_sampler_chain_init`, `llama_sampler_reset`, `llama_n_ctx`).
 
 Required toolchain:
-- **Android NDK:** `r27c` (`27.2.12479018`) or compatible NDK r27+ (`ANDROID_STL=c++_shared`)
+- **Android NDK:** `r27c` (`27.2.12479018`) (`ANDROID_STL=c++_shared`)
 - **CMake:** `3.22.1+`
 - **JDK:** **Temurin JDK 21** (required for Robolectric 4.16.1 + Android SDK 36 tests)
 
@@ -84,15 +100,20 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ---
 
-## GitHub Actions CI Status (`mobile-build`)
+## GitHub Actions CI Status
 
-Upstream `mobile-build` already configures both fixes in `.github/workflows/android-native-apk.yml`:
-- **Commit `20ed2bf`:** Sets `temurin` **Java 21** (required by Robolectric 4.16.1 for `@Config(sdk = [36])`; SDK 36 throws `UnsupportedOperationException` at `DefaultSdkProvider.java:170` on JDK 17).
-- **Commit `609475e`:** Adds `if: always()` on the APK upload step so `app-debug.apk` is still uploaded if unit tests fail.
+Both workflows (`.github/workflows/android-apk.yml` and `.github/workflows/android-native-apk.yml`) now:
+- Use **Temurin Java 21**.
+- Install `platforms;android-36.1` with SDK licenses accepted prior to install.
+- Restore the stable signing key from the `DEBUG_KEYSTORE_BASE64` GitHub Actions secret (so updates install in place over the existing app).
+- Skip re-downloading `llama.cpp` when `third_party/llama.cpp` already exists in the repository.
+- Upload the APK with `if: always()`.
 
-Remaining optional CI updates (not modified by this workspace package):
-- Rename artifact labels from `jarvis-mobile-arm64-native-debug` / `jarvis-mobile-debug` to `palm-arm64-native-debug` / `palm-debug` once validated.
-- Consider storing a stable debug keystore in GitHub Actions secrets instead of regenerating an ephemeral keystore on every CI run (so testers can update in place without uninstalling).
+Save your signing key as a GitHub Actions secret named `DEBUG_KEYSTORE_BASE64`:
+
+```bash
+base64 -w0 debug.keystore      # on macOS: base64 -i debug.keystore
+```
 
 ---
 
@@ -100,18 +121,23 @@ Remaining optional CI updates (not modified by this workspace package):
 
 - `android:allowBackup="false"`, `android:usesCleartextTraffic="false"`, and backup exclusions.
 - Offline-Only Mode defaults to `true`; enabling it immediately cancels active transfers.
+- Under offline mode, one-tap model downloads prompt **Allow this download?** and permit **only that single download** without disabling offline mode.
 - Downloads enforce HTTPS-only URLs, block HTTP downgrade redirects, stage into `.part` files, and verify GGUF headers, exact byte size, and SHA-256 checksums before promotion.
-- Zero `BIND_ACCESSIBILITY_SERVICE` permission in V1; screen capture is strictly view-only per-session `MediaProjection` with Stop controls and immediate bitmap disposal.
-- No conversations, files, or screen frames are uploaded without explicit future opt-in user action.
+- Zero `BIND_ACCESSIBILITY_SERVICE` or broad storage permissions. Screen capture is removed from the main UI flow.
+- No conversations, files, or personal data are sent when downloading a model.
 
 ---
 
 ## Testing
 
+Non-Robolectric unit tests (including Phase 1 catalog, fit, license, and cancel-resume tests):
+
 ```bash
 ./gradlew :app:testDebugUnitTest \
   --tests "com.example.ExampleUnitTest" \
+  --tests "com.example.ChatHistoryTest" \
   --tests "com.example.JarvisArchitectureTest" \
+  --tests "com.example.Phase1CatalogAndDownloadTest" \
   --tests "com.example.GgufHeaderReaderTest" \
   --tests "com.example.LlamaCppRuntimeAndLifecycleTest" \
   --tests "com.example.ResumableModelDownloaderTest"
@@ -120,11 +146,7 @@ Remaining optional CI updates (not modified by this workspace package):
 With JDK 21 and Maven access (or cached Robolectric Android SDK 36 jars):
 
 ```bash
-./gradlew :app:testDebugUnitTest --tests "com.example.ExampleRobolectricTest"
+./gradlew :app:testDebugUnitTest \
+  --tests "com.example.ExampleRobolectricTest" \
+  --tests "com.example.PalmHardeningTest"
 ```
-
----
-
-## Phase F Proposal: Repository Rename (Not Performed)
-
-After validating the `mobile-build` CI build, native `libjarvis_llama.so` packaging, and physical device testing on the Xiaomi Mi 10T, consider renaming the GitHub repository from `Jarvis-mobile-` to `PALM` (GitHub automatically redirects old repository URLs, and update submodule/badge URLs in docs afterwards). Do **not** change `applicationId` or signing keys.

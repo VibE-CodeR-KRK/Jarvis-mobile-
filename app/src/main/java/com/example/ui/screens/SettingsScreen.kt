@@ -31,19 +31,17 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.JarvisUiState
 import com.example.ui.components.HairlineCard
 import com.example.ui.components.SectionHeader
-import com.example.ui.components.SubScreenTopBar
 
 @Composable
 fun SettingsScreen(
     state: JarvisUiState,
-    onBack: () -> Unit,
     onSetOfflineOnly: (Boolean) -> Unit,
     onSetAutoUnloadMinutes: (Int) -> Unit,
-    onSetContextWindow: (Int) -> Unit,
     onSetMaxModelRamMb: (Int) -> Unit,
-    onSetRequireAgentConfirm: (Boolean) -> Unit,
     onSetDarkTheme: (Boolean) -> Unit,
-    onSetKvQuant: (String) -> Unit,
+    onOpenMemory: () -> Unit,
+    onOpenVoice: () -> Unit,
+    onOpenAdvanced: () -> Unit,
     onClearAllLocalMemory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -53,10 +51,10 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showWipeConfirmDialog = false },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Wipe Local Room Database?") },
+            title = { Text("Clear all chats and notes?") },
             text = {
                 Text(
-                    text = "This permanently deletes all conversations, memory facts, and agent logs stored on this device. Model files are not removed.",
+                    text = "This permanently deletes all conversations and saved notes from this phone. Downloaded models are kept.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -72,7 +70,7 @@ fun SettingsScreen(
                     ),
                     modifier = Modifier.testTag("settings_confirm_clear_db_button"),
                 ) {
-                    Text("Wipe Data")
+                    Text("Clear data")
                 }
             },
             dismissButton = {
@@ -86,170 +84,174 @@ fun SettingsScreen(
         )
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
-        SubScreenTopBar(
-            title = "Settings",
-            subtitle = "Local-first policy persisted in Room",
-            onBack = onBack,
-        )
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        item {
+            SectionHeader(
+                title = "Settings",
+                subtitle = "Saved on this phone",
+            )
+        }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            item {
-                SectionHeader(title = "Privacy & Execution Policy")
-                Spacer(modifier = Modifier.height(8.dp))
-                HairlineCard {
-                    ToggleRow(
-                        title = "Enforce Offline-Only Mode",
-                        subtitle = "Default ON. Blocks all downloads and network requests; no conversations, files, or screen frames leave the device. Local SAF .gguf import remains active.",
-                        checked = state.offlineOnly,
-                        onCheckedChange = onSetOfflineOnly,
-                        testTag = "settings_offline_switch",
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    ToggleRow(
-                        title = "Require Audit Confirmation",
-                        subtitle = "Accessibility device control and app launching are disabled in PALM V1. Keep confirmation enabled when reviewing audit entries.",
-                        checked = state.requireAgentConfirmation,
-                        onCheckedChange = onSetRequireAgentConfirm,
-                        testTag = "settings_agent_confirm_switch",
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    ToggleRow(
-                        title = "Dark Charcoal Theme",
-                        subtitle = "Toggle between PALM deep charcoal/navy dark mode and matching light mode.",
-                        checked = state.darkTheme,
-                        onCheckedChange = onSetDarkTheme,
-                        testTag = "settings_dark_theme_switch",
-                    )
-                }
+        item {
+            SectionHeader(title = "Privacy & appearance")
+            Spacer(modifier = Modifier.height(8.dp))
+            HairlineCard {
+                ToggleRow(
+                    title = "Offline mode",
+                    subtitle = "On by default. Keeps PALM offline unless you approve a single download.",
+                    checked = state.offlineOnly,
+                    onCheckedChange = onSetOfflineOnly,
+                    testTag = "settings_offline_switch",
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                ToggleRow(
+                    title = "Dark theme",
+                    subtitle = "Switch between dark charcoal and light colors.",
+                    checked = state.darkTheme,
+                    onCheckedChange = onSetDarkTheme,
+                    testTag = "settings_dark_theme_switch",
+                )
             }
+        }
 
-            item {
-                SectionHeader(
-                    title = "RAM & Context Limits (Mi 10T Safe Caps)",
-                    subtitle = "Physical RAM only — virtual swap is excluded",
+        item {
+            SectionHeader(
+                title = "Memory limits",
+                subtitle = "Uses real physical memory only (swap is excluded)",
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            HairlineCard {
+                Text(
+                    text = "Maximum model memory",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                HairlineCard {
-                    Text(
-                        text = "Max Model Memory Limit",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(2560, 3200, 3800, 4400).forEach { limitMb ->
-                            FilterChip(
-                                selected = state.maxModelRamMb == limitMb,
-                                onClick = { onSetMaxModelRamMb(limitMb) },
-                                label = { Text("${"%.1f".format(limitMb / 1024f)}G") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ),
-                                modifier = Modifier.testTag("settings_ram_limit_$limitMb"),
-                            )
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2560, 3200, 3800, 4400).forEach { limitMb ->
+                        FilterChip(
+                            selected = state.maxModelRamMb == limitMb,
+                            onClick = { onSetMaxModelRamMb(limitMb) },
+                            label = { Text("${"%.1f".format(limitMb / 1024f)}G") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                            modifier = Modifier.testTag("settings_ram_limit_$limitMb"),
+                        )
                     }
+                }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "Auto-Unload Inactive Model",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(5, 10, 20, 0).forEach { mins ->
-                            FilterChip(
-                                selected = state.autoUnloadMinutes == mins,
-                                onClick = { onSetAutoUnloadMinutes(mins) },
-                                label = { Text(if (mins == 0) "Never" else "${mins}m") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ),
-                                modifier = Modifier.testTag("settings_unload_$mins"),
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "Context Window Size",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(2048, 4096, 8192).forEach { ctx ->
-                            FilterChip(
-                                selected = state.contextWindow == ctx,
-                                onClick = { onSetContextWindow(ctx) },
-                                label = { Text("$ctx") },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ),
-                                modifier = Modifier.testTag("settings_ctx_$ctx"),
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "KV Cache Quantization",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("FP16", "Q8_0", "Q4_0").forEach { kv ->
-                            FilterChip(
-                                selected = state.kvQuant == kv,
-                                onClick = { onSetKvQuant(kv) },
-                                label = { Text(kv) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                ),
-                                modifier = Modifier.testTag("settings_kv_$kv"),
-                            )
-                        }
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "Free memory when idle",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(5, 10, 20, 0).forEach { mins ->
+                        FilterChip(
+                            selected = state.autoUnloadMinutes == mins,
+                            onClick = { onSetAutoUnloadMinutes(mins) },
+                            label = { Text(if (mins == 0) "Never" else "${mins}m") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                            modifier = Modifier.testTag("settings_unload_$mins"),
+                        )
                     }
                 }
             }
+        }
 
-            item {
-                HairlineCard {
-                    Text(
-                        text = "Local Data Reset",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Permanently purge all conversations, memory facts, and agent logs from Room SQLite.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    OutlinedButton(
-                        onClick = { showWipeConfirmDialog = true },
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = MaterialTheme.colorScheme.error,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_clear_db_button"),
-                    ) {
-                        Text("Wipe Local Room Database")
-                    }
+        item {
+            SectionHeader(title = "More")
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingsLinkCard(
+                    title = "Memory & Notes",
+                    subtitle = "View, search, pin, or delete saved notes",
+                    onClick = onOpenMemory,
+                    testTag = "settings_open_memory",
+                )
+                SettingsLinkCard(
+                    title = "Voice",
+                    subtitle = "On-device speech input and read-aloud",
+                    onClick = onOpenVoice,
+                    testTag = "settings_open_voice",
+                )
+                SettingsLinkCard(
+                    title = "Advanced",
+                    subtitle = "Custom file import, monitor, audit log, and technical tuning",
+                    onClick = onOpenAdvanced,
+                    testTag = "settings_open_advanced",
+                )
+            }
+        }
+
+        item {
+            HairlineCard {
+                Text(
+                    text = "Clear local data",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "Deletes all conversations and saved notes from this phone. Models stay installed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { showWipeConfirmDialog = true },
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_clear_db_button"),
+                ) {
+                    Text("Clear chats and notes")
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsLinkCard(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    HairlineCard(
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

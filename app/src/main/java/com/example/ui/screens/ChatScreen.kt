@@ -26,8 +26,9 @@ import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.ScreenshotMonitor
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -35,7 +36,9 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -44,6 +47,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,9 +57,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.MessageEntity
+import com.example.data.repository.JarvisSampleCatalog
+import com.example.domain.model.LocalModelSpec
+import com.example.domain.model.ModelDownloadState
 import com.example.ui.JarvisUiState
+import com.example.ui.components.AllowDownloadDialog
+import com.example.ui.components.HairlineCard
 import com.example.ui.components.PrototypeDisclosureBanner
 import com.example.ui.components.TelemetryPill
+import com.example.ui.theme.CautionAmber
+import java.util.Locale
 
 @Composable
 fun ChatScreen(
@@ -65,18 +76,62 @@ fun ChatScreen(
     onSendPrompt: (String) -> Unit,
     onStopGeneration: () -> Unit,
     onToggleMemoryInjection: () -> Unit,
-    onToggleScreenContext: () -> Unit,
+    onStartOneTapDownload: (modelId: String, allowThisDownloadOffline: Boolean, autoLoadAndOpenChat: Boolean) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onLoadModel: (String) -> Unit,
     onOpenModels: () -> Unit,
     onOpenVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     var showThreadMenu by rememberSaveable { mutableStateOf(false) }
+    var offlineConfirmTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
     val listState = rememberLazyListState()
+
+    val freeStorageBytes = (state.hardwareProfile.freeStorageGb * 1024f * 1024f * 1024f).toLong()
+    val installedModels = remember(state.models) { state.models.filter { it.isInstalledOnDisk } }
+    val activeDownload = remember(state.models) {
+        state.models.firstOrNull {
+            it.downloadState == ModelDownloadState.DOWNLOADING ||
+                it.downloadState == ModelDownloadState.QUEUED ||
+                it.downloadState == ModelDownloadState.VERIFYING_SHA256
+        }
+    }
+    val recommendedModel = remember(
+        state.models,
+        state.hardwareProfile.availableRamGb,
+        state.maxModelRamMb,
+        freeStorageBytes,
+    ) {
+        JarvisSampleCatalog.recommendOneModel(
+            models = state.models,
+            availablePhysicalRamGb = state.hardwareProfile.availableRamGb,
+            maxModelRamMb = state.maxModelRamMb,
+            freeStorageBytes = freeStorageBytes,
+        )
+    }
 
     val activeTitle = state.conversations
         .firstOrNull { it.id == state.activeConversationId }
-        ?.title ?: "New Local Session"
+        ?.title ?: "New chat"
+
+    val showFirstLaunchSetup = installedModels.isEmpty() &&
+        state.activeModel == null &&
+        state.activeMessages.isEmpty() &&
+        state.streamingResponse == null
+
+    offlineConfirmTarget?.let { target ->
+        AllowDownloadDialog(
+            modelLabel = JarvisSampleCatalog.friendlyNameFor(target),
+            sizeLabel = formatModelSize(target.expectedBytes, target.fileSizeGb),
+            licenseNote = JarvisSampleCatalog.licenseRestrictionFor(target),
+            onAllow = {
+                offlineConfirmTarget = null
+                onStartOneTapDownload(target.id, true, true)
+            },
+            onDismiss = { offlineConfirmTarget = null },
+        )
+    }
 
     LaunchedEffect(state.activeMessages.size, state.streamingResponse) {
         val totalItems = state.activeMessages.size + if (state.streamingResponse != null) 1 else 0
@@ -110,11 +165,12 @@ fun ChatScreen(
                     )
                     Text(
                         text = state.activeModel?.let {
-                            "${it.displayName} · ${it.compatibleBackend.displayName}"
-                        } ?: if (state.isNativeLlamaAvailable) {
-                            "No model loaded · Tap Switch"
-                        } else {
-                            "Native llama.cpp library missing (NDK build required)"
+                            "${JarvisSampleCatalog.friendlyNameFor(it)} · Ready offline"
+                        } ?: when {
+                            !state.isNativeLlamaAvailable -> "On-device AI engine missing in this build"
+                            activeDownload != null -> "Downloading ${JarvisSampleCatalog.friendlyNameFor(activeDownload)}..."
+                            installedModels.isNotEmpty() -> "Tap Models to choose a model"
+                            else -> "Set up a model to start"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
@@ -140,74 +196,48 @@ fun ChatScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
-                    onClick = onOpenModels,
-                    modifier = Modifier.testTag("chat_switch_model_button"),
-                ) {
-                    Text("Models")
-                }
                 IconButton(
                     onClick = onNewConversation,
                     modifier = Modifier.testTag("chat_new_session_button"),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Add,
-                        contentDescription = "New local session",
+                        contentDescription = "New chat",
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilterChip(
-                selected = state.injectMemoryContext,
-                onClick = onToggleMemoryInjection,
-                label = { Text("Local Notes (${state.memoryFacts.size})") },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.Memory,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
-                modifier = Modifier.testTag("chat_memory_toggle_chip"),
-            )
-            FilterChip(
-                selected = state.attachScreenContext,
-                onClick = onToggleScreenContext,
-                label = {
-                    Text(
-                        if (state.screenCapture.isExplicitVisibleSession) "Screen Metadata Ready"
-                        else "Screen Metadata (Empty)"
-                    )
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Outlined.ScreenshotMonitor,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ),
-                modifier = Modifier.testTag("chat_screen_toggle_chip"),
-            )
+        if (!showFirstLaunchSetup) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = state.injectMemoryContext,
+                    onClick = onToggleMemoryInjection,
+                    label = { Text("Local Notes (${state.memoryFacts.size})") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Memory,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                    modifier = Modifier.testTag("chat_memory_toggle_chip"),
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
         LazyColumn(
@@ -215,35 +245,85 @@ fun ChatScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (!state.isNativeLlamaAvailable) {
                 item {
                     PrototypeDisclosureBanner(
-                        text = "Native libjarvis_llama.so is not bundled in this APK (no Android NDK in build container). Install a verified .gguf and compile with -PenableNativeLlama=true to run inference.",
+                        text = "This app build is missing its on-device AI engine. Install the ARM64 native APK build to chat.",
                     )
                 }
             }
 
-            if (state.activeMessages.isEmpty() && state.streamingResponse == null) {
+            if (showFirstLaunchSetup) {
+                item {
+                    FirstLaunchSetupCard(
+                        setupModel = activeDownload ?: recommendedModel,
+                        fallbackFitReason = if (recommendedModel == null) {
+                            state.models.firstOrNull { it.id == JarvisSampleCatalog.MODEL_ID_FAST }?.let { fast ->
+                                JarvisSampleCatalog.evaluateFit(
+                                    model = fast,
+                                    availablePhysicalRamGb = state.hardwareProfile.availableRamGb,
+                                    maxModelRamMb = state.maxModelRamMb,
+                                    freeStorageBytes = freeStorageBytes,
+                                ).reason
+                            }
+                        } else {
+                            null
+                        },
+                        availableRamGb = state.hardwareProfile.availableRamGb,
+                        freeStorageGb = state.hardwareProfile.freeStorageGb,
+                        onPrimaryAction = { target ->
+                            if (state.offlineOnly) {
+                                offlineConfirmTarget = target
+                            } else {
+                                onStartOneTapDownload(target.id, false, true)
+                            }
+                        },
+                        onCancelDownload = onCancelDownload,
+                        onSeeAllModels = onOpenModels,
+                    )
+                }
+            } else if (state.activeMessages.isEmpty() && state.streamingResponse == null) {
                 item {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = "Offline Local Session",
+                            text = if (state.activeModel != null) {
+                                "Private chat on your phone"
+                            } else {
+                                "Ready to start"
+                            },
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Prompts run strictly against a loaded GGUF model in llama.cpp and persist in Room SQLite with FTS4 search.",
+                            text = if (state.activeModel != null) {
+                                "Messages stay on this device and run offline."
+                            } else {
+                                "Load an installed model to start chatting offline."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (state.activeModel == null && installedModels.isNotEmpty()) {
+                            val firstInstalled = installedModels.first()
+                            Button(
+                                onClick = { onLoadModel(firstInstalled.id) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                ),
+                                modifier = Modifier.testTag("chat_load_ready_model_button"),
+                            ) {
+                                Text("Load ${JarvisSampleCatalog.friendlyNameFor(firstInstalled)}")
+                            }
+                        }
                     }
                 }
             }
@@ -267,11 +347,11 @@ fun ChatScreen(
                             .padding(14.dp),
                     ) {
                         TelemetryPill(
-                            label = "STREAMING · ${"%.1f".format(state.streamingTps)} tok/s",
+                            label = "THINKING · ${String.format(Locale.US, "%.1f", state.streamingTps)} tok/s",
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = state.streamingResponse.ifBlank { "Evaluating prompt tokens..." },
+                            text = state.streamingResponse.ifBlank { "Thinking..." },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -280,88 +360,256 @@ fun ChatScreen(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            IconButton(
-                onClick = onOpenVoice,
-                modifier = Modifier.testTag("chat_voice_shortcut"),
+        if (!showFirstLaunchSetup) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Mic,
-                    contentDescription = "Open voice console",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                IconButton(
+                    onClick = onOpenVoice,
+                    modifier = Modifier.testTag("chat_voice_shortcut"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Mic,
+                        contentDescription = "Open voice console",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    placeholder = {
+                        Text(
+                            text = if (state.activeModel != null) "Ask PALM..." else "Choose a model first...",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    },
+                    maxLines = 4,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    ),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("chat_prompt_input"),
+                )
+
+                if (state.isGenerating) {
+                    IconButton(
+                        onClick = onStopGeneration,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .testTag("chat_stop_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Stop,
+                            contentDescription = "Stop reply",
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = {
+                            val toSend = inputText
+                            if (toSend.isNotBlank()) {
+                                inputText = ""
+                                onSendPrompt(toSend)
+                            }
+                        },
+                        enabled = inputText.isNotBlank(),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainerHigh
+                            )
+                            .testTag("chat_send_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.Send,
+                            contentDescription = "Send message",
+                            tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FirstLaunchSetupCard(
+    setupModel: LocalModelSpec?,
+    fallbackFitReason: String?,
+    availableRamGb: Float,
+    freeStorageGb: Float,
+    onPrimaryAction: (LocalModelSpec) -> Unit,
+    onCancelDownload: (String) -> Unit,
+    onSeeAllModels: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Run AI privately on this phone",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "Download one compact model once, then chat completely offline.",
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        if (setupModel != null) {
+            val friendlyName = JarvisSampleCatalog.friendlyNameFor(setupModel)
+            val sizeLabel = formatModelSize(setupModel.expectedBytes, setupModel.fileSizeGb)
+            val ramLabel = String.format(Locale.US, "%.1f GB", setupModel.estimatedRamGb)
+            val licenseNote = JarvisSampleCatalog.licenseRestrictionFor(setupModel)
+            val isDownloading = setupModel.downloadState == ModelDownloadState.DOWNLOADING ||
+                setupModel.downloadState == ModelDownloadState.QUEUED ||
+                setupModel.downloadState == ModelDownloadState.VERIFYING_SHA256
+
+            HairlineCard(highlighted = true) {
+                Text(
+                    text = "Recommended for your phone",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = friendlyName,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = JarvisSampleCatalog.plainDescriptionFor(setupModel),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "Download $sizeLabel · Needs $ramLabel memory · ${setupModel.license}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!licenseNote.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = licenseNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CautionAmber,
+                    )
+                }
+
+                if (availableRamGb > 0f || freeStorageGb > 0f) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Available now: ${String.format(Locale.US, "%.1f GB", availableRamGb)} memory · ${String.format(Locale.US, "%.1f GB", freeStorageGb)} storage",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                if (!setupModel.errorMessage.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = setupModel.errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CautionAmber,
+                    )
+                }
+
+                if (isDownloading) {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    val pct = (setupModel.downloadProgress * 100).toInt().coerceIn(0, 100)
+                    LinearProgressIndicator(
+                        progress = { setupModel.downloadProgress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (setupModel.downloadState == ModelDownloadState.VERIFYING_SHA256) {
+                            "Checking file integrity before opening Chat..."
+                        } else {
+                            "$pct% downloaded — Chat opens automatically when ready."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    OutlinedButton(
+                        onClick = { onCancelDownload(setupModel.id) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("first_launch_cancel_button"),
+                    ) {
+                        Text("Cancel download")
+                    }
+                } else {
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Button(
+                        onClick = { onPrimaryAction(setupModel) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("first_launch_download_button"),
+                    ) {
+                        Text(
+                            when (setupModel.downloadState) {
+                                ModelDownloadState.CANCELLED -> "Resume download"
+                                ModelDownloadState.FAILED -> "Try again"
+                                else -> "Download and start"
+                            }
+                        )
+                    }
+                }
+            }
+        } else {
+            HairlineCard {
+                Text(
+                    text = "Not enough space or memory right now",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = fallbackFitReason
+                        ?: "Close other apps or free up storage, then check Models to choose one.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
 
-            OutlinedTextField(
-                value = inputText,
-                onValueChange = { inputText = it },
-                placeholder = {
-                    Text(
-                        text = if (state.activeModel != null) "Ask PALM locally..." else "Load a GGUF model first...",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                },
-                maxLines = 4,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("chat_prompt_input"),
-            )
-
-            if (state.isGenerating) {
-                IconButton(
-                    onClick = onStopGeneration,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.errorContainer)
-                        .testTag("chat_stop_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Stop,
-                        contentDescription = "Stop generation",
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                }
-            } else {
-                IconButton(
-                    onClick = {
-                        val toSend = inputText
-                        if (toSend.isNotBlank()) {
-                            inputText = ""
-                            onSendPrompt(toSend)
-                        }
-                    },
-                    enabled = inputText.isNotBlank(),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceContainerHigh
-                        )
-                        .testTag("chat_send_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.Send,
-                        contentDescription = "Send local prompt",
-                        tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+        TextButton(
+            onClick = onSeeAllModels,
+            modifier = Modifier.testTag("first_launch_see_all_models"),
+        ) {
+            Text("See all models")
         }
     }
 }
@@ -404,12 +652,15 @@ private fun MessageItemRow(message: MessageEntity) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "${message.modelName} · ${message.backendName}",
+                    text = message.modelName,
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "${"%.1f".format(message.tokensPerSec)} tok/s · ${message.ttftMs}ms",
+                    text = "${String.format(Locale.US, "%.1f", message.tokensPerSec)} tok/s",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

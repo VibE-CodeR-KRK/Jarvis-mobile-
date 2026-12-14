@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -357,6 +358,63 @@ fun ActionConfirmationDialog(
                 modifier = Modifier.testTag("confirm_agent_deny"),
             ) {
                 Text("Deny")
+            }
+        },
+    )
+}
+
+@Composable
+fun AllowDownloadDialog(
+    modelLabel: String,
+    sizeLabel: String,
+    licenseNote: String?,
+    onAllow: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+            Text(
+                text = "Allow this download?",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Offline mode stays on. PALM will connect only once to huggingface.co to download $modelLabel ($sizeLabel). No chats, notes, or personal data are sent.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!licenseNote.isNullOrBlank()) {
+                    Text(
+                        text = licenseNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CautionAmber,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onAllow,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                ),
+                modifier = Modifier.testTag("allow_download_confirm_button"),
+            ) {
+                Text("Allow download")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("allow_download_cancel_button"),
+            ) {
+                Text("Cancel")
             }
         },
     )

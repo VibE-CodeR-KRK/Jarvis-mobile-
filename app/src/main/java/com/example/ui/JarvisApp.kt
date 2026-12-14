@@ -8,14 +8,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
-import androidx.compose.material.icons.filled.AutoAwesomeMosaic
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.outlined.AutoAwesomeMosaic
-import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,29 +37,25 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.ui.screens.AgentScreen
+import com.example.ui.screens.AdvancedScreen
 import com.example.ui.screens.ChatScreen
-import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MemoryScreen
 import com.example.ui.screens.ModelManagerScreen
 import com.example.ui.screens.MonitorScreen
 import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.SystemHubScreen
 import com.example.ui.screens.VoiceScreen
 import com.example.ui.theme.JarvisTheme
 
 object JarvisRoutes {
-    const val HOME = "home"
     const val CHAT = "chat"
     const val MODELS = "models"
-    const val AGENT = "agent"
-    const val SYSTEM = "system"
+    const val SETTINGS = "settings"
+    const val ADVANCED = "advanced"
     const val VOICE = "voice"
     const val MEMORY = "memory"
     const val PERMISSIONS = "permissions"
     const val MONITOR = "monitor"
-    const val SETTINGS = "settings"
 }
 
 private data class TopLevelNavItem(
@@ -74,11 +66,9 @@ private data class TopLevelNavItem(
 )
 
 private val topLevelDestinations = listOf(
-    TopLevelNavItem(JarvisRoutes.HOME, "Home", Icons.Filled.Home, Icons.Outlined.Home),
     TopLevelNavItem(JarvisRoutes.CHAT, "Chat", Icons.AutoMirrored.Filled.Chat, Icons.AutoMirrored.Outlined.Chat),
     TopLevelNavItem(JarvisRoutes.MODELS, "Models", Icons.Filled.Memory, Icons.Outlined.Memory),
-    TopLevelNavItem(JarvisRoutes.AGENT, "Screen", Icons.Filled.AutoAwesomeMosaic, Icons.Outlined.AutoAwesomeMosaic),
-    TopLevelNavItem(JarvisRoutes.SYSTEM, "System", Icons.Filled.Tune, Icons.Outlined.Tune),
+    TopLevelNavItem(JarvisRoutes.SETTINGS, "Settings", Icons.Filled.Settings, Icons.Outlined.Settings),
 )
 
 @Composable
@@ -89,7 +79,17 @@ fun JarvisApp(
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: JarvisRoutes.HOME
+    val currentRoute = backStackEntry?.destination?.route ?: JarvisRoutes.CHAT
+
+    fun navigateTopLevel(route: String) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
 
     LaunchedEffect(state.runtimeNotice) {
         val notice = state.runtimeNotice
@@ -99,13 +99,9 @@ fun JarvisApp(
         }
     }
 
-    fun navigateTopLevel(route: String) {
-        navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
-            }
-            launchSingleTop = true
-            restoreState = true
+    LaunchedEffect(viewModel) {
+        viewModel.openChatEvents.collect {
+            navigateTopLevel(JarvisRoutes.CHAT)
         }
     }
 
@@ -159,27 +155,11 @@ fun JarvisApp(
         ) { innerPadding ->
             NavHost(
                 navController = navController,
-                startDestination = JarvisRoutes.HOME,
+                startDestination = JarvisRoutes.CHAT,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-                composable(JarvisRoutes.HOME) {
-                    HomeScreen(
-                        state = state,
-                        onOpenChat = { convId ->
-                            if (convId != null) viewModel.selectConversation(convId)
-                            navigateTopLevel(JarvisRoutes.CHAT)
-                        },
-                        onOpenModels = { navigateTopLevel(JarvisRoutes.MODELS) },
-                        onOpenAgent = { navigateTopLevel(JarvisRoutes.AGENT) },
-                        onOpenVoice = { navController.navigate(JarvisRoutes.VOICE) },
-                        onOpenMonitor = { navController.navigate(JarvisRoutes.MONITOR) },
-                        onOpenPermissions = { navController.navigate(JarvisRoutes.PERMISSIONS) },
-                        onUnloadModel = viewModel::unloadActiveModel,
-                    )
-                }
-
                 composable(JarvisRoutes.CHAT) {
                     ChatScreen(
                         state = state,
@@ -188,7 +168,9 @@ fun JarvisApp(
                         onSendPrompt = viewModel::sendPrompt,
                         onStopGeneration = viewModel::stopGeneration,
                         onToggleMemoryInjection = viewModel::toggleMemoryInjection,
-                        onToggleScreenContext = viewModel::toggleScreenContextAttachment,
+                        onStartOneTapDownload = viewModel::startOneTapModelDownload,
+                        onCancelDownload = viewModel::cancelDownload,
+                        onLoadModel = { viewModel.loadModel(it, openChatOnSuccess = false) },
                         onOpenModels = { navigateTopLevel(JarvisRoutes.MODELS) },
                         onOpenVoice = { navController.navigate(JarvisRoutes.VOICE) },
                     )
@@ -197,48 +179,39 @@ fun JarvisApp(
                 composable(JarvisRoutes.MODELS) {
                     ModelManagerScreen(
                         state = state,
-                        onSelectBackendFilter = viewModel::setBackendFilter,
-                        onImportLocalGguf = viewModel::importLocalGguf,
-                        onStartVerifiedDownload = viewModel::startVerifiedModelDownload,
-                        onStartCustomDownload = viewModel::startCustomGgufDownload,
+                        onStartOneTapDownload = viewModel::startOneTapModelDownload,
                         onCancelDownload = viewModel::cancelDownload,
                         onDeleteModel = viewModel::deleteInstalledModel,
-                        onLoadModel = viewModel::loadModel,
+                        onLoadModel = { viewModel.loadModel(it, openChatOnSuccess = true) },
                         onUnloadModel = viewModel::unloadActiveModel,
+                        onOpenAdvanced = { navController.navigate(JarvisRoutes.ADVANCED) },
                     )
                 }
 
-                composable(JarvisRoutes.AGENT) {
-                    AgentScreen(
+                composable(JarvisRoutes.SETTINGS) {
+                    SettingsScreen(
                         state = state,
-                        createMediaProjectionIntent = viewModel::createMediaProjectionIntent,
-                        onMediaProjectionResult = viewModel::onMediaProjectionResult,
-                        onStopScreenCapture = viewModel::stopScreenCapture,
-                        onClearScreenCapture = viewModel::clearScreenCapture,
-                        onAskAboutScreenInChat = {
-                            if (!state.attachScreenContext) {
-                                viewModel.toggleScreenContextAttachment()
-                            }
-                            navigateTopLevel(JarvisRoutes.CHAT)
-                            viewModel.sendPrompt(
-                                rawPrompt = "Review the attached screen capture metadata (resolution and FLAG_SECURE status). Visual AI analysis is not implemented in PALM V1.",
-                                attachScreenContextOverride = true,
-                            )
-                        },
-                        onApproveAction = viewModel::approvePendingAction,
-                        onDenyAction = viewModel::denyPendingAction,
-                        onRefreshPermissions = viewModel::refreshOsPermissions,
-                    )
-                }
-
-                composable(JarvisRoutes.SYSTEM) {
-                    SystemHubScreen(
-                        state = state,
-                        onOpenVoice = { navController.navigate(JarvisRoutes.VOICE) },
+                        onSetOfflineOnly = viewModel::setOfflineOnly,
+                        onSetAutoUnloadMinutes = viewModel::setAutoUnloadMinutes,
+                        onSetMaxModelRamMb = viewModel::setMaxModelRamMb,
+                        onSetDarkTheme = viewModel::setDarkTheme,
                         onOpenMemory = { navController.navigate(JarvisRoutes.MEMORY) },
-                        onOpenPermissions = { navController.navigate(JarvisRoutes.PERMISSIONS) },
+                        onOpenVoice = { navController.navigate(JarvisRoutes.VOICE) },
+                        onOpenAdvanced = { navController.navigate(JarvisRoutes.ADVANCED) },
+                        onClearAllLocalMemory = viewModel::clearAllLocalMemory,
+                    )
+                }
+
+                composable(JarvisRoutes.ADVANCED) {
+                    AdvancedScreen(
+                        state = state,
+                        onBack = { navController.popBackStack() },
+                        onSetContextWindow = viewModel::setContextWindow,
+                        onSetKvQuant = viewModel::setKvQuant,
+                        onImportLocalGguf = viewModel::importLocalGguf,
+                        onStartCustomDownload = viewModel::startCustomGgufDownload,
                         onOpenMonitor = { navController.navigate(JarvisRoutes.MONITOR) },
-                        onOpenSettings = { navController.navigate(JarvisRoutes.SETTINGS) },
+                        onOpenPermissions = { navController.navigate(JarvisRoutes.PERMISSIONS) },
                     )
                 }
 
@@ -286,21 +259,6 @@ fun JarvisApp(
                     MonitorScreen(
                         state = state,
                         onBack = { navController.popBackStack() },
-                    )
-                }
-
-                composable(JarvisRoutes.SETTINGS) {
-                    SettingsScreen(
-                        state = state,
-                        onBack = { navController.popBackStack() },
-                        onSetOfflineOnly = viewModel::setOfflineOnly,
-                        onSetAutoUnloadMinutes = viewModel::setAutoUnloadMinutes,
-                        onSetContextWindow = viewModel::setContextWindow,
-                        onSetMaxModelRamMb = viewModel::setMaxModelRamMb,
-                        onSetRequireAgentConfirm = viewModel::setRequireAgentConfirmation,
-                        onSetDarkTheme = viewModel::setDarkTheme,
-                        onSetKvQuant = viewModel::setKvQuant,
-                        onClearAllLocalMemory = viewModel::clearAllLocalMemory,
                     )
                 }
             }

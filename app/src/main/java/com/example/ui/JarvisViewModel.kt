@@ -36,14 +36,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -87,18 +91,20 @@ data class JarvisUiState(
     val pendingConfirmationCount: Int get() = agentLogs.count { it.status == AgentStepStatus.AWAITING_CONFIRMATION }
 }
 
+private data class StreamingSlice(
+    val streamingResponse: String? = null,
+    val streamingTps: Float = 0f,
+)
+
 private data class ChatAndFilterSlice(
     val selectedBackendFilter: RuntimeBackend? = null,
     val runtimeNotice: String? = null,
     val activeConversationId: String? = null,
-    val streamingResponse: String? = null,
-    val streamingTps: Float = 0f,
     val injectMemoryContext: Boolean = false,
     val attachScreenContext: Boolean = false,
     val memorySearchQuery: String = "",
     val memoryCategoryFilter: String = "ALL",
     val metricsTimeline: List<InferenceMetricsSnapshot> = emptyList(),
-    val permissionRefreshTick: Int = 0,
 )
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -114,14 +120,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val agentController = app.agentController
 
     private val uiSlice = MutableStateFlow(ChatAndFilterSlice())
+    private val streamingSlice = MutableStateFlow(StreamingSlice())
+    private val permissionTick = MutableStateFlow(0)
+    private val pendingAutoLoadModelId = MutableStateFlow<String?>(null)
+    private val _openChatEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val openChatEvents: SharedFlow<Unit> = _openChatEvents.asSharedFlow()
+
     private var generationJob: Job? = null
     private var stopJob: Job? = null
 
     private val activeMessagesFlow = combine(
-        uiSlice,
-        memoryRepository.conversations,
-    ) { slice, convs ->
-        slice.activeConversationId ?: convs.firstOrNull()?.id
+        uiSlice.map { it.activeConversationId }.distinctUntilChanged(),
+        memoryRepository.conversations.map { it.firstOrNull()?.id }.distinctUntilChanged(),
+    ) { selectedId, firstConvId ->
+        selectedId ?: firstConvId
     }
         .distinctUntilChanged()
         .flatMapLatest { convId ->
@@ -129,9 +141,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             else memoryRepository.observeMessages(convId)
         }
 
-    private val filteredMemoriesFlow = uiSlice.flatMapLatest { slice ->
-        memoryRepository.searchMemories(slice.memorySearchQuery)
-    }
+    private val filteredMemoriesFlow = uiSlice
+        .map { it.memorySearchQuery }
+        .distinctUntilChanged()
+        .flatMapLatest { query ->
+            memoryRepository.searchMemories(query)
+        }
 
     private val coreDataFlow = combine(
         uiSlice,
@@ -156,6 +171,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    private val permissionSnapshotFlow = combine(
+        permissionTick,
+        screenController.isSessionActive,
+    ) { _, captureActive ->
+        val notificationsEnabled = areSystemNotificationsEnabled()
+        PermissionSnapshot(
+            notificationsEnabled = notificationsEnabled,
+            permissions = buildLivePermissionModules(
+                notificationsEnabled = notificationsEnabled,
+                captureActive = captureActive,
+            ),
+            isOnDeviceSttAvailable = voiceController.isOnDeviceSttAvailable(),
+        )
+    }
+
     private val systemStateFlow = combine(
         telemetryProvider.observeHardwareProfile(),
         memoryRepository.agentAudits,
@@ -172,7 +202,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    val uiState: StateFlow<JarvisUiState> = combine(coreDataFlow, systemStateFlow) { core, sys ->
+    private val stableUiStateFlow = combine(
+        coreDataFlow,
+        systemStateFlow,
+        permissionSnapshotFlow,
+    ) { core, sys, perm ->
         val slice = core.slice
         val prefs = core.prefs
         val offlineOnly = prefs[MemoryRepository.PREF_OFFLINE_ONLY]?.toBooleanStrictOrNull() ?: true
@@ -182,15 +216,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val requireConfirm = prefs[MemoryRepository.PREF_REQUIRE_AGENT_CONFIRM]?.toBooleanStrictOrNull() ?: true
         val darkTheme = prefs[MemoryRepository.PREF_DARK_THEME]?.toBooleanStrictOrNull() ?: true
         val kvQuant = prefs[MemoryRepository.PREF_KV_QUANT] ?: "Q8_0"
-
-        runtimeManager.updatePolicy(
-            autoUnloadMinutes = autoUnloadMinutes,
-            config = InferenceConfig(
-                contextWindow = contextWindow,
-                kvCacheQuant = kvQuant,
-                maxModelRamMb = maxModelRamMb,
-            ),
-        )
 
         val resolvedModels = core.models.map { spec ->
             spec.copy(isLoaded = core.activeModel?.id == spec.id)
@@ -206,8 +231,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val filteredMemories = core.memories.filter { fact ->
             slice.memoryCategoryFilter == "ALL" || fact.category == slice.memoryCategoryFilter
         }
-
-        val notificationsEnabled = areSystemNotificationsEnabled()
 
         JarvisUiState(
             models = resolvedModels,
@@ -226,8 +249,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             conversations = core.conversations,
             activeConversationId = resolvedConvId,
             activeMessages = core.messages,
-            streamingResponse = slice.streamingResponse,
-            streamingTps = slice.streamingTps,
             isGenerating = core.isGenerating,
             injectMemoryContext = slice.injectMemoryContext,
             attachScreenContext = slice.attachScreenContext,
@@ -237,13 +258,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             agentLogs = sys.audits,
             screenCapture = sys.capture,
             isScreenSessionActive = sys.captureActive,
-            areNotificationsEnabled = notificationsEnabled,
-            permissions = buildLivePermissionModules(
-                notificationsEnabled = notificationsEnabled,
-                captureActive = sys.captureActive,
-            ),
+            areNotificationsEnabled = perm.notificationsEnabled,
+            permissions = perm.permissions,
             voiceState = sys.voice,
-            isOnDeviceSttAvailable = voiceController.isOnDeviceSttAvailable(),
+            isOnDeviceSttAvailable = perm.isOnDeviceSttAvailable,
             hardwareProfile = sys.hardware,
             metricsTimeline = slice.metricsTimeline,
             offlineOnly = offlineOnly,
@@ -253,6 +271,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             requireAgentConfirmation = requireConfirm,
             darkTheme = darkTheme,
             kvQuant = kvQuant,
+        )
+    }
+
+    // Streaming updates attach at the outermost layer so tokens never trigger DB queries,
+    // permission IPC checks, or runtime policy updates.
+    val uiState: StateFlow<JarvisUiState> = combine(
+        stableUiStateFlow,
+        streamingSlice,
+    ) { base, streaming ->
+        base.copy(
+            streamingResponse = streaming.streamingResponse,
+            streamingTps = streaming.streamingTps,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -273,8 +303,46 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             modelStorageRepository.ensureCatalogSeededAndReconciled()
         }
         viewModelScope.launch {
+            memoryRepository.preferencesMap
+                .map { prefs ->
+                    Triple(
+                        prefs[MemoryRepository.PREF_AUTO_UNLOAD_MINUTES]?.toIntOrNull() ?: 10,
+                        InferenceConfig(
+                            contextWindow = prefs[MemoryRepository.PREF_CONTEXT_WINDOW]?.toIntOrNull() ?: 4096,
+                            kvCacheQuant = prefs[MemoryRepository.PREF_KV_QUANT] ?: "Q8_0",
+                            maxModelRamMb = prefs[MemoryRepository.PREF_MAX_MODEL_RAM_MB]?.toIntOrNull() ?: 3800,
+                        ),
+                        prefs[MemoryRepository.PREF_OFFLINE_ONLY]?.toBooleanStrictOrNull() ?: true,
+                    )
+                }
+                .distinctUntilChanged()
+                .collect { (autoUnloadMinutes, config, _) ->
+                    runtimeManager.updatePolicy(
+                        autoUnloadMinutes = autoUnloadMinutes,
+                        config = config,
+                    )
+                }
+        }
+        viewModelScope.launch {
             runtimeManager.runtimeNotices.collect { msg ->
                 uiSlice.update { it.copy(runtimeNotice = msg) }
+            }
+        }
+        viewModelScope.launch {
+            modelStorageRepository.models.collect { models ->
+                val targetId = pendingAutoLoadModelId.value ?: return@collect
+                val target = models.firstOrNull { it.id == targetId } ?: return@collect
+                when (target.downloadState) {
+                    com.example.domain.model.ModelDownloadState.INSTALLED -> {
+                        pendingAutoLoadModelId.value = null
+                        loadModel(modelId = targetId, openChatOnSuccess = true)
+                    }
+                    com.example.domain.model.ModelDownloadState.FAILED,
+                    com.example.domain.model.ModelDownloadState.CANCELLED -> {
+                        pendingAutoLoadModelId.value = null
+                    }
+                    else -> Unit
+                }
             }
         }
     }
@@ -310,7 +378,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshOsPermissions() {
         voiceController.refreshCapabilities()
-        uiSlice.update { it.copy(permissionRefreshTick = it.permissionRefreshTick + 1) }
+        permissionTick.update { it + 1 }
     }
 
     fun selectConversation(conversationId: String) {
@@ -347,9 +415,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             uiSlice.update {
                 it.copy(
                     runtimeNotice = if (state.isNativeLlamaAvailable) {
-                        "No GGUF model loaded. Install and load a model in the Models tab first."
+                        "No model is ready yet. Open Models to download or select one."
                     } else {
-                        "No model loaded. Native libjarvis_llama.so is not compiled in this APK (NDK build required)."
+                        "This app build is missing its on-device AI engine. Install the ARM64 native APK build."
                     }
                 )
             }
@@ -374,13 +442,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             val history = ChatHistory.pairTurns(
                 memoryRepository.observeMessages(convId).first().map { it.role to it.content }
             )
-            uiSlice.update {
-                it.copy(
-                    activeConversationId = convId,
-                    streamingResponse = "",
-                    streamingTps = 0f,
-                )
-            }
+            uiSlice.update { it.copy(activeConversationId = convId) }
+            streamingSlice.value = StreamingSlice(streamingResponse = "", streamingTps = 0f)
 
             memoryRepository.appendMessage(
                 conversationId = convId,
@@ -430,12 +493,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     lastTps = chunk.tokensPerSecond
                     lastTtft = chunk.ttftMs
                     totalTokens = chunk.totalTokens
-                    uiSlice.update {
-                        it.copy(
-                            streamingResponse = fullText.toString(),
-                            streamingTps = chunk.tokensPerSecond,
-                        )
-                    }
+                    streamingSlice.value = StreamingSlice(
+                        streamingResponse = fullText.toString(),
+                        streamingTps = chunk.tokensPerSecond,
+                    )
                 }
 
                 if (fullText.isNotEmpty()) {
@@ -486,12 +547,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 throw ce
             } catch (t: Throwable) {
                 if (generationJob === currentJob) {
-                    uiSlice.update { it.copy(runtimeNotice = "Inference error: ${t.message}") }
+                    val friendly = if (t.message?.contains("n_ctx", ignoreCase = true) == true) {
+                        "This message is too long for the current chat size. Start a new chat or shorten your message."
+                    } else {
+                        "Could not generate a reply: ${t.message ?: "unknown error"}. Try again or switch to a smaller model."
+                    }
+                    uiSlice.update { it.copy(runtimeNotice = friendly) }
                 }
             } finally {
                 if (generationJob === currentJob) {
                     generationJob = null
-                    uiSlice.update { it.copy(streamingResponse = null, streamingTps = 0f) }
+                    streamingSlice.value = StreamingSlice()
                 }
             }
         }
@@ -510,7 +576,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             jobToStop?.join()
             if (generationJob === jobToStop) {
                 generationJob = null
-                uiSlice.update { it.copy(streamingResponse = null, streamingTps = 0f) }
+                streamingSlice.value = StreamingSlice()
             }
         }
     }
@@ -523,41 +589,67 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         uiSlice.update { it.copy(runtimeNotice = null) }
     }
 
+    fun startOneTapModelDownload(
+        modelId: String,
+        allowThisDownloadOffline: Boolean = false,
+        autoLoadAndOpenChat: Boolean = true,
+    ) {
+        val target = uiState.value.models.firstOrNull { it.id == modelId } ?: return
+        startVerifiedModelDownload(
+            modelId = target.id,
+            url = target.downloadUrl,
+            expectedSha256 = target.expectedSha256,
+            expectedBytes = target.expectedBytes,
+            allowThisDownloadOffline = allowThisDownloadOffline,
+            autoLoadAndOpenChat = autoLoadAndOpenChat,
+        )
+    }
+
     fun startVerifiedModelDownload(
         modelId: String,
         url: String,
         expectedSha256: String,
         expectedBytes: Long,
+        allowThisDownloadOffline: Boolean = false,
+        autoLoadAndOpenChat: Boolean = false,
     ) {
         viewModelScope.launch {
+            val effectiveOfflineOnly = if (allowThisDownloadOffline) false else uiState.value.offlineOnly
+            if (autoLoadAndOpenChat) {
+                pendingAutoLoadModelId.value = modelId
+            }
             when (
                 val preflight = modelStorageRepository.configureVerifiedSourceAndStartDownload(
                     modelId = modelId,
                     downloadUrl = url,
                     expectedSha256 = expectedSha256,
                     expectedBytes = expectedBytes,
-                    offlineOnly = uiState.value.offlineOnly,
+                    offlineOnly = effectiveOfflineOnly,
                 )
             ) {
                 DownloadPreflightResult.Ready -> {
-                    uiSlice.update { it.copy(runtimeNotice = "Started verified foreground download.") }
+                    uiSlice.update { it.copy(runtimeNotice = "Download started. You can keep using PALM while it finishes.") }
                 }
                 is DownloadPreflightResult.BlockedOfflineMode -> {
+                    if (autoLoadAndOpenChat) pendingAutoLoadModelId.value = null
                     uiSlice.update { it.copy(runtimeNotice = preflight.reason) }
                 }
                 is DownloadPreflightResult.InsufficientStorage -> {
+                    if (autoLoadAndOpenChat) pendingAutoLoadModelId.value = null
                     val reqGb = preflight.requiredBytes / (1024f * 1024f * 1024f)
                     val availGb = preflight.availableBytes / (1024f * 1024f * 1024f)
                     uiSlice.update {
                         it.copy(
-                            runtimeNotice = "Insufficient storage: requires ${"%.2f".format(reqGb)} GB free (incl. 1 GB margin), only ${"%.2f".format(availGb)} GB available."
+                            runtimeNotice = "Not enough free storage: need ${"%.1f".format(reqGb)} GB (with safety space), only ${"%.1f".format(availGb)} GB free. Free up space and try again."
                         )
                     }
                 }
                 is DownloadPreflightResult.InvalidMetadata -> {
+                    if (autoLoadAndOpenChat) pendingAutoLoadModelId.value = null
                     uiSlice.update { it.copy(runtimeNotice = preflight.reason) }
                 }
                 is DownloadPreflightResult.ServiceStartFailed -> {
+                    if (autoLoadAndOpenChat) pendingAutoLoadModelId.value = null
                     uiSlice.update { it.copy(runtimeNotice = preflight.reason) }
                 }
             }
@@ -586,13 +678,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 )
             ) {
                 DownloadPreflightResult.Ready -> {
-                    uiSlice.update { it.copy(runtimeNotice = "Started custom GGUF download.") }
+                    uiSlice.update { it.copy(runtimeNotice = "Started custom model download.") }
                 }
                 is DownloadPreflightResult.BlockedOfflineMode -> {
                     uiSlice.update { it.copy(runtimeNotice = preflight.reason) }
                 }
                 is DownloadPreflightResult.InsufficientStorage -> {
-                    uiSlice.update { it.copy(runtimeNotice = "Insufficient free storage for custom model.") }
+                    uiSlice.update { it.copy(runtimeNotice = "Not enough free storage for this model. Free up space and try again.") }
                 }
                 is DownloadPreflightResult.InvalidMetadata -> {
                     uiSlice.update { it.copy(runtimeNotice = preflight.reason) }
@@ -605,7 +697,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelDownload(modelId: String) {
-        modelStorageRepository.requestCancelDownload(modelId)
+        if (pendingAutoLoadModelId.value == modelId) {
+            pendingAutoLoadModelId.value = null
+        }
+        val sent = modelStorageRepository.requestCancelDownload(modelId)
+        if (!sent) {
+            viewModelScope.launch {
+                modelStorageRepository.markCancelled(modelId)
+            }
+        }
     }
 
     fun importLocalGguf(uri: Uri) {
@@ -615,12 +715,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 onSuccess = { imported ->
                     uiSlice.update {
                         it.copy(
-                            runtimeNotice = "Imported ${imported.displayName} into app-private storage (SHA-256 ${imported.expectedSha256.take(12)}...).",
+                            runtimeNotice = "Imported ${imported.displayName} into app-private storage.",
                         )
                     }
                 },
                 onFailure = { err ->
-                    uiSlice.update { it.copy(runtimeNotice = "Import failed: ${err.message}") }
+                    uiSlice.update { it.copy(runtimeNotice = "Import failed: ${err.message ?: "check that the file is valid and try again."}") }
                 },
             )
         }
@@ -629,16 +729,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteInstalledModel(modelId: String) {
         viewModelScope.launch {
             if (uiState.value.activeModel?.id == modelId) {
-                runtimeManager.unloadActiveModel("Unloaded model before deleting weights.")
+                runtimeManager.unloadActiveModel("Removed active model from memory.")
             }
             modelStorageRepository.deleteInstalledModelFiles(modelId)
-            uiSlice.update { it.copy(runtimeNotice = "Deleted model files from app-private storage.") }
+            uiSlice.update { it.copy(runtimeNotice = "Deleted model files from this phone.") }
         }
     }
 
-    fun loadModel(modelId: String) {
+    fun loadModel(modelId: String, openChatOnSuccess: Boolean = false) {
         viewModelScope.launch {
             val target = uiState.value.models.firstOrNull { it.id == modelId } ?: return@launch
+            val friendlyName = JarvisSampleCatalog.friendlyNameFor(target)
             val state = uiState.value
             val result = runtimeManager.loadModel(
                 model = target,
@@ -649,14 +750,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 ),
             )
             val msg = when (result) {
-                is ModelLoadResult.Loaded ->
-                    "Loaded ${target.displayName} (${result.architecture ?: "gguf"}) into llama.cpp."
+                is ModelLoadResult.Loaded -> {
+                    if (openChatOnSuccess) {
+                        _openChatEvents.tryEmit(Unit)
+                    }
+                    "$friendlyName is ready to chat."
+                }
                 is ModelLoadResult.IncompatibleRuntime -> result.reason
                 is ModelLoadResult.NotInstalled -> result.reason
                 is ModelLoadResult.InsufficientRam ->
-                    "Blocked load: ${target.displayName} needs ~${result.requiredMb} MB; limit is ${result.limitMb} MB and live free physical RAM is ${result.availableMb} MB."
-                is ModelLoadResult.NativeUnavailable -> result.reason
-                is ModelLoadResult.LoadError -> result.reason
+                    "$friendlyName needs about ${"%.1f".format(result.requiredMb / 1024f)} GB of memory, but only ${"%.1f".format(result.availableMb / 1024f)} GB is free (limit ${"%.1f".format(result.limitMb / 1024f)} GB). Close other apps or pick a smaller model."
+                is ModelLoadResult.NativeUnavailable ->
+                    "This app build is missing its on-device AI engine. Install the ARM64 native APK build."
+                is ModelLoadResult.LoadError ->
+                    "Could not load $friendlyName. ${result.reason}"
             }
             uiSlice.update { it.copy(runtimeNotice = msg) }
         }
@@ -827,4 +934,10 @@ private data class SystemStateBundle(
     val capture: ScreenCaptureContext,
     val captureActive: Boolean,
     val voice: VoiceAssistantState,
+)
+
+private data class PermissionSnapshot(
+    val notificationsEnabled: Boolean,
+    val permissions: List<PermissionModule>,
+    val isOnDeviceSttAvailable: Boolean,
 )

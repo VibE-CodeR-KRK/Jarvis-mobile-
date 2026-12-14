@@ -47,7 +47,9 @@ class ModelDownloadService : Service() {
                     cancelledJob?.cancel()
                     serviceScope.launch {
                         cancelledJob?.cancelAndJoin()
-                        (application as JarvisApplication).modelStorageRepository.markCancelled(modelId)
+                        if (!activeJobs.containsKey(modelId)) {
+                            (application as JarvisApplication).modelStorageRepository.markCancelled(modelId)
+                        }
                         if (activeJobs.isEmpty()) stopForegroundAndSelf()
                     }
                 } else if (activeJobs.isEmpty()) {
@@ -66,7 +68,9 @@ class ModelDownloadService : Service() {
                     val repo = (application as JarvisApplication).modelStorageRepository
                     cancelledEntries.forEach { (id, job) ->
                         job?.cancelAndJoin()
-                        repo.markCancelled(id)
+                        if (!activeJobs.containsKey(id)) {
+                            repo.markCancelled(id)
+                        }
                     }
                     if (activeJobs.isEmpty()) stopForegroundAndSelf()
                 }
@@ -79,11 +83,22 @@ class ModelDownloadService : Service() {
                     if (activeJobs.isEmpty()) stopForegroundAndSelf()
                     return START_NOT_STICKY
                 }
-                startForegroundWithNotification("Preparing model download...", 0, modelId)
                 val app = application as JarvisApplication
+                val startedForeground = runCatching {
+                    startForegroundWithNotification("Preparing download...", 0, modelId)
+                }.isSuccess
+                if (!startedForeground) {
+                    serviceScope.launch {
+                        app.modelStorageRepository.markCancelled(modelId)
+                        if (activeJobs.isEmpty()) stopForegroundAndSelf()
+                    }
+                    return START_NOT_STICKY
+                }
                 lateinit var job: Job
+                var previousJob: Job? = null
                 job = serviceScope.launch(start = CoroutineStart.LAZY) {
                     try {
+                        previousJob?.cancelAndJoin()
                         app.modelStorageRepository.executeForegroundDownload(
                             modelId = modelId,
                             onNotifyProgress = { title, pct ->
@@ -97,8 +112,8 @@ class ModelDownloadService : Service() {
                         }
                     }
                 }
-                val previous = activeJobs.put(modelId, job)
-                previous?.cancel()
+                previousJob = activeJobs.put(modelId, job)
+                previousJob?.cancel()
                 job.start()
             }
         }

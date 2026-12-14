@@ -70,13 +70,23 @@ class JarvisArchitectureTest {
     }
 
     @Test
-    fun `catalog contains zero fabricated download urls checksums or installed flags`() {
+    fun `catalog has verified pinned metadata only for curated one-tap models and none preinstalled`() {
         val models = JarvisSampleCatalog.initialModels()
+        val curatedIds = JarvisSampleCatalog.curatedIds.toSet()
+        val pinnedHfPattern = Regex("^https://huggingface\\.co/[^/]+/[^/]+/resolve/[0-9a-f]{40}/.+\\.gguf$")
+        val sha256Pattern = Regex("^[0-9a-f]{64}$")
+
         models.forEach { spec ->
             assertFalse(spec.isInstalledOnDisk)
             assertFalse(spec.isLoaded)
-            assertTrue("Expected blank unverified URL for ${spec.id}", spec.downloadUrl.isBlank())
-            assertTrue("Expected blank checksum for ${spec.id}", spec.expectedSha256.isBlank())
+            if (spec.id in curatedIds) {
+                assertTrue("Expected commit-pinned HF URL for ${spec.id}: ${spec.downloadUrl}", pinnedHfPattern.matches(spec.downloadUrl))
+                assertTrue("Expected valid 64-char hex SHA-256 for ${spec.id}", sha256Pattern.matches(spec.expectedSha256))
+                assertTrue("Expected positive exact byte size for ${spec.id}", spec.expectedBytes > 0L)
+            } else {
+                assertTrue("Expected blank unverified URL for legacy ${spec.id}", spec.downloadUrl.isBlank())
+                assertTrue("Expected blank checksum for legacy ${spec.id}", spec.expectedSha256.isBlank())
+            }
         }
         assertFalse(JarvisSampleCatalog.initialEmptyScreenCapture().isExplicitVisibleSession)
     }
