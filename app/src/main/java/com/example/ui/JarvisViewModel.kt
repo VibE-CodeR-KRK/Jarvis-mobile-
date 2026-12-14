@@ -65,6 +65,8 @@ data class JarvisUiState(
     val streamingResponse: String? = null,
     val streamingTps: Float = 0f,
     val isGenerating: Boolean = false,
+    val isSwitchingModel: Boolean = false,
+    val switchingToModelName: String? = null,
     val injectMemoryContext: Boolean = false,
     val attachScreenContext: Boolean = false,
     val memoryFacts: List<MemoryFactEntity> = emptyList(),
@@ -105,6 +107,8 @@ private data class ChatAndFilterSlice(
     val memorySearchQuery: String = "",
     val memoryCategoryFilter: String = "ALL",
     val metricsTimeline: List<InferenceMetricsSnapshot> = emptyList(),
+    val isSwitchingModel: Boolean = false,
+    val switchingToModelName: String? = null,
 )
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -250,6 +254,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             activeConversationId = resolvedConvId,
             activeMessages = core.messages,
             isGenerating = core.isGenerating,
+            isSwitchingModel = slice.isSwitchingModel,
+            switchingToModelName = slice.switchingToModelName,
             injectMemoryContext = slice.injectMemoryContext,
             attachScreenContext = slice.attachScreenContext,
             memoryFacts = filteredMemories,
@@ -407,7 +413,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun sendPrompt(rawPrompt: String, attachScreenContextOverride: Boolean? = null) {
         val prompt = rawPrompt.trim()
-        if (prompt.isEmpty() || uiState.value.isGenerating) return
+        if (prompt.isEmpty() || uiState.value.isGenerating || uiState.value.isSwitchingModel) return
 
         val state = uiState.value
         val activeModel = state.activeModel
@@ -439,9 +445,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     modelId = activeModel.id,
                 )
             // Read earlier turns before the new message is stored.
-            val history = ChatHistory.pairTurns(
-                memoryRepository.observeMessages(convId).first().map { it.role to it.content }
-            )
+            val rawPairs = memoryRepository.observeMessages(convId).first().map { it.role to it.content }
+            val history = ChatHistory.pairTurns(rawPairs)
+            val unansweredUser = ChatHistory.unansweredUserStatements(rawPairs)
             uiSlice.update { it.copy(activeConversationId = convId) }
             streamingSlice.value = StreamingSlice(streamingResponse = "", streamingTps = 0f)
 
@@ -481,6 +487,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     injectedMemories = memories,
                     screenContext = screenCtx,
                     history = history,
+                    extraUserContext = unansweredUser,
                 ).collect { chunk ->
                     if (chunk.hitTokenLimit) {
                         uiSlice.update {
@@ -504,7 +511,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         conversationId = convId,
                         role = "ASSISTANT",
                         content = fullText.toString(),
-                        modelName = activeModel.displayName,
+                        modelName = JarvisSampleCatalog.friendlyNameFor(activeModel),
                         backendName = activeModel.compatibleBackend.displayName,
                         tokensPerSec = lastTps,
                         ttftMs = lastTtft,
@@ -533,7 +540,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                                 conversationId = convId,
                                 role = "ASSISTANT",
                                 content = partial,
-                                modelName = activeModel.displayName,
+                                modelName = JarvisSampleCatalog.friendlyNameFor(activeModel),
                                 backendName = activeModel.compatibleBackend.displayName,
                                 tokensPerSec = lastTps,
                                 ttftMs = lastTtft,
@@ -766,6 +773,58 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     "Could not load $friendlyName. ${result.reason}"
             }
             uiSlice.update { it.copy(runtimeNotice = msg) }
+        }
+    }
+
+    fun switchModel(modelId: String) {
+        if (uiSlice.value.isSwitchingModel) return
+        val state = uiState.value
+        val target = state.models.firstOrNull { it.id == modelId } ?: return
+        if (state.activeModel?.id == target.id) return
+        val targetName = JarvisSampleCatalog.friendlyNameFor(target)
+
+        viewModelScope.launch {
+            uiSlice.update {
+                it.copy(isSwitchingModel = true, switchingToModelName = targetName)
+            }
+            try {
+                val switchResult = runtimeManager.switchModel(
+                    model = target,
+                    config = InferenceConfig(
+                        contextWindow = state.contextWindow,
+                        kvCacheQuant = state.kvQuant,
+                        maxModelRamMb = state.maxModelRamMb,
+                    ),
+                )
+                val prevName = switchResult.previousModel?.let { JarvisSampleCatalog.friendlyNameFor(it) }
+                val failureReason = when (val r = switchResult.result) {
+                    is ModelLoadResult.Loaded -> null
+                    is ModelLoadResult.InsufficientRam ->
+                        "needs about ${"%.1f".format(r.requiredMb / 1024f)} GB of memory, but only ${"%.1f".format(r.availableMb / 1024f)} GB is free (limit ${"%.1f".format(r.limitMb / 1024f)} GB)."
+                    is ModelLoadResult.NativeUnavailable ->
+                        "this app build is missing its on-device AI engine."
+                    is ModelLoadResult.NotInstalled -> r.reason
+                    is ModelLoadResult.IncompatibleRuntime -> r.reason
+                    is ModelLoadResult.LoadError -> r.reason
+                }
+                val notice = when {
+                    failureReason == null ->
+                        if (prevName != null) "Switched to $targetName. Your chat continues with earlier messages."
+                        else "$targetName is ready to chat."
+                    prevName != null && switchResult.restoredPrevious ->
+                        "Could not switch to $targetName: $failureReason Kept $prevName loaded."
+                    prevName != null ->
+                        "Could not switch to $targetName: $failureReason Could not reload $prevName either (${switchResult.restoreError ?: "unknown error"}). Close other apps and try again."
+                    else ->
+                        "Could not load $targetName: $failureReason"
+                }
+                uiSlice.update { it.copy(runtimeNotice = notice) }
+            } finally {
+                streamingSlice.value = StreamingSlice()
+                uiSlice.update {
+                    it.copy(isSwitchingModel = false, switchingToModelName = null)
+                }
+            }
         }
     }
 

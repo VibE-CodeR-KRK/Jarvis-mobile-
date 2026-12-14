@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -24,11 +25,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -85,6 +89,7 @@ fun ChatScreen(
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     var showThreadMenu by rememberSaveable { mutableStateOf(false) }
+    var showModelPicker by rememberSaveable { mutableStateOf(false) }
     var offlineConfirmTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
     val listState = rememberLazyListState()
 
@@ -163,13 +168,14 @@ fun ChatScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val currentModel = state.activeModel
                     Text(
-                        text = state.activeModel?.let {
-                            "${JarvisSampleCatalog.friendlyNameFor(it)} · Ready offline"
-                        } ?: when {
+                        text = when {
+                            state.isSwitchingModel -> "Switching to ${state.switchingToModelName ?: "model"}..."
+                            currentModel != null -> "${JarvisSampleCatalog.friendlyNameFor(currentModel)} · Ready offline"
                             !state.isNativeLlamaAvailable -> "On-device AI engine missing in this build"
                             activeDownload != null -> "Downloading ${JarvisSampleCatalog.friendlyNameFor(activeDownload)}..."
-                            installedModels.isNotEmpty() -> "Tap Models to choose a model"
+                            installedModels.isNotEmpty() -> "Choose a model to chat"
                             else -> "Set up a model to start"
                         },
                         style = MaterialTheme.typography.labelSmall,
@@ -196,6 +202,125 @@ fun ChatScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (installedModels.isNotEmpty() && !showFirstLaunchSetup) {
+                    val activeModel = state.activeModel
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(enabled = !state.isSwitchingModel) { showModelPicker = true }
+                                .padding(vertical = 6.dp)
+                                .testTag("chat_model_picker"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline,
+                                        RoundedCornerShape(10.dp),
+                                    )
+                                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (state.isSwitchingModel) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(14.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                                Text(
+                                    text = when {
+                                        state.isSwitchingModel -> "Switching..."
+                                        activeModel != null -> JarvisSampleCatalog.friendlyNameFor(activeModel)
+                                        else -> "Model"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                                if (!state.isSwitchingModel) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ArrowDropDown,
+                                        contentDescription = "Switch model",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        DropdownMenu(
+                            expanded = showModelPicker,
+                            onDismissRequest = { showModelPicker = false },
+                        ) {
+                            installedModels.forEach { installed ->
+                                val isCurrent = state.activeModel?.id == installed.id
+                                val friendly = JarvisSampleCatalog.friendlyNameFor(installed)
+                                DropdownMenuItem(
+                                    text = {
+                                        Column {
+                                            Text(
+                                                text = friendly,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = if (isCurrent) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = if (isCurrent) {
+                                                    "Active · ${String.format(Locale.US, "%.1f GB", installed.estimatedRamGb)} memory"
+                                                } else {
+                                                    "Needs ${String.format(Locale.US, "%.1f GB", installed.estimatedRamGb)} memory"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    },
+                                    trailingIcon = if (isCurrent) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Check,
+                                                contentDescription = "Active model",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        showModelPicker = false
+                                        if (!isCurrent) {
+                                            onLoadModel(installed.id)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("chat_model_option_${installed.id}"),
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Manage models",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    showModelPicker = false
+                                    onOpenModels()
+                                },
+                                modifier = Modifier.testTag("chat_model_picker_manage"),
+                            )
+                        }
+                    }
+                }
                 IconButton(
                     onClick = onNewConversation,
                     modifier = Modifier.testTag("chat_new_session_button"),
@@ -425,12 +550,12 @@ fun ChatScreen(
                                 onSendPrompt(toSend)
                             }
                         },
-                        enabled = inputText.isNotBlank(),
+                        enabled = inputText.isNotBlank() && !state.isSwitchingModel,
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(
-                                if (inputText.isNotBlank()) MaterialTheme.colorScheme.primary
+                                if (inputText.isNotBlank() && !state.isSwitchingModel) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.surfaceContainerHigh
                             )
                             .testTag("chat_send_button"),
@@ -438,7 +563,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Send,
                             contentDescription = "Send message",
-                            tint = if (inputText.isNotBlank()) MaterialTheme.colorScheme.onPrimary
+                            tint = if (inputText.isNotBlank() && !state.isSwitchingModel) MaterialTheme.colorScheme.onPrimary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }

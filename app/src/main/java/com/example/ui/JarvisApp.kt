@@ -170,7 +170,7 @@ fun JarvisApp(
                         onToggleMemoryInjection = viewModel::toggleMemoryInjection,
                         onStartOneTapDownload = viewModel::startOneTapModelDownload,
                         onCancelDownload = viewModel::cancelDownload,
-                        onLoadModel = { viewModel.loadModel(it, openChatOnSuccess = false) },
+                        onLoadModel = viewModel::switchModel,
                         onOpenModels = { navigateTopLevel(JarvisRoutes.MODELS) },
                         onOpenVoice = { navController.navigate(JarvisRoutes.VOICE) },
                     )

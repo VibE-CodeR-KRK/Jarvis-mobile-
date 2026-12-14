@@ -121,11 +121,124 @@ class RuntimeManager(
         }
     }
 
+    data class ModelSwitchResult(
+        val result: ModelLoadResult,
+        val previousModel: LocalModelSpec? = null,
+        val restoredPrevious: Boolean = false,
+        val restoreError: String? = null,
+    )
+
+    /**
+     * Switches models safely without resetting the chat:
+     * 1. Rejects incompatible or uninstalled targets without unloading the active model.
+     * 2. Stops active generation cleanly.
+     * 3. Unloads the previous model so physical RAM is freed before checking the new model.
+     * 4. Runs RAM checks and loads the new model.
+     * 5. On failure, attempts to restore the previous model and reports what happened.
+     */
+    suspend fun switchModel(model: LocalModelSpec, config: InferenceConfig): ModelSwitchResult {
+        if (model.compatibleBackend == RuntimeBackend.LITERT_LM) {
+            return ModelSwitchResult(
+                result = ModelLoadResult.IncompatibleRuntime(
+                    "This model format is not supported in this version."
+                ),
+                previousModel = _activeModel.value,
+                restoredPrevious = _activeModel.value != null,
+            )
+        }
+        if (!model.isInstalledOnDisk || model.localFilePath.isNullOrBlank()) {
+            return ModelSwitchResult(
+                result = ModelLoadResult.NotInstalled(
+                    "This model is not downloaded yet. Open Models to install it first."
+                ),
+                previousModel = _activeModel.value,
+                restoredPrevious = _activeModel.value != null,
+            )
+        }
+        return lifecycleMutex.withLock {
+            val previousModel = _activeModel.value
+            if (previousModel?.id == model.id) {
+                return@withLock ModelSwitchResult(
+                    result = ModelLoadResult.Loaded(
+                        model = previousModel,
+                        allocatedMb = (previousModel.estimatedRamGb * 1024f).toInt(),
+                    ),
+                    previousModel = previousModel,
+                )
+            }
+            val previousConfig = synchronized(policyLock) { activeConfig }
+            val jobToJoin = synchronized(policyLock) {
+                idleUnloadJob?.cancel()
+                idleUnloadJob = null
+                activeGenerationId = 0L
+                activeGenerationJob.also { activeGenerationJob = null }
+            }
+            cancelAndJoinIfExternal(jobToJoin)
+
+            if (previousModel != null) {
+                llamaRuntime.unloadModel()
+                _activeModel.value = null
+            }
+            synchronized(policyLock) {
+                _isGenerating.value = false
+                activeConfig = config
+                pendingConfig = null
+            }
+
+            val loadResult = llamaRuntime.loadModel(model, config)
+            if (loadResult is ModelLoadResult.Loaded) {
+                _activeModel.value = model.copy(isLoaded = true)
+                resetIdleTimer()
+                return@withLock ModelSwitchResult(
+                    result = loadResult,
+                    previousModel = previousModel,
+                )
+            }
+
+            if (previousModel == null) {
+                return@withLock ModelSwitchResult(result = loadResult)
+            }
+
+            val restoreResult = llamaRuntime.loadModel(previousModel, previousConfig)
+            if (restoreResult is ModelLoadResult.Loaded) {
+                _activeModel.value = previousModel.copy(isLoaded = true)
+                synchronized(policyLock) {
+                    activeConfig = previousConfig
+                    pendingConfig = null
+                }
+                resetIdleTimer()
+                ModelSwitchResult(
+                    result = loadResult,
+                    previousModel = previousModel,
+                    restoredPrevious = true,
+                )
+            } else {
+                _activeModel.value = null
+                val restoreErr = when (restoreResult) {
+                    is ModelLoadResult.InsufficientRam ->
+                        "not enough free memory (${"%.1f".format(restoreResult.availableMb / 1024f)} GB free)"
+                    is ModelLoadResult.LoadError -> restoreResult.reason
+                    is ModelLoadResult.NativeUnavailable -> "on-device AI engine missing"
+                    is ModelLoadResult.NotInstalled -> "model files missing"
+                    is ModelLoadResult.IncompatibleRuntime -> restoreResult.reason
+                    is ModelLoadResult.Loaded -> null
+                }
+                ModelSwitchResult(
+                    result = loadResult,
+                    previousModel = previousModel,
+                    restoredPrevious = false,
+                    restoreError = restoreErr,
+                )
+            }
+        }
+    }
+
     fun streamCompletion(
         prompt: String,
         injectedMemories: List<MemoryFactEntity>,
         screenContext: ScreenCaptureContext?,
         history: List<ChatTurn> = emptyList(),
+        extraUserContext: List<String> = emptyList(),
     ): Flow<InferenceChunk> = flow {
         val session = lifecycleMutex.withLock {
             val model = _activeModel.value
@@ -152,6 +265,7 @@ class RuntimeManager(
                     injectedMemories = injectedMemories,
                     screenContext = screenContext,
                     history = history,
+                    extraUserContext = extraUserContext,
                 )
             )
         } finally {

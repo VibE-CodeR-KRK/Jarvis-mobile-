@@ -20,6 +20,14 @@ Primary reference device: **Xiaomi Mi 10T (Snapdragon 865, 8 GB physical LPDDR5 
 - **Download cancel & streaming fixes:** Cancelling a download now runs inside `NonCancellable` with per-download tokens and `previousJob.cancelAndJoin()` so it always leaves a resumable `CANCELLED` state without overwriting a finished or newly resumed download. Streaming tokens attach at the outermost state layer so Room queries, permission IPC checks, and runtime policy updates never fire per token.
 - **Cross-session Local Notes fix:** Stop-word filtering in FTS retrieval, prioritizing user-saved notes ahead of seeded policy notes, falling back to recent unpinned notes (up to 8 per turn), stronger system-prompt framing for compact models, and reading the live `injectMemoryContext` flag directly when sending.
 
+## What's New (PALM V2 — Phase 2)
+
+- **In-chat model picker:** Tap the model pill at the top of **Chat** to switch between installed models without leaving the conversation.
+- **Safe switching with rollback:** Switching stops any active reply, unloads the old model first so physical RAM is freed, runs the RAM check, and loads the new model (`RuntimeManager.switchModel`). If loading fails, PALM tries to restore the previous model and explains what happened in plain language.
+- **Per-model template & context budget:** The conversation stays unchanged. The newly loaded model receives earlier turns formatted with **its own** chat template and trimmed to **its own** effective context window.
+- **Conversation key-points preservation:** When trimming older turns (or if you switched models before a reply finished), PALM compacts long older assistant replies first, preserves unanswered user statements, and keeps concise user key points from dropped turns in the system prompt so facts on any topic carry over after switching.
+- **Reply attribution:** New replies save and display the friendly name of the model that wrote them (e.g., `Fast`, `Balanced`, `Smart`).
+
 ---
 
 ## Feature & Release Status
@@ -139,6 +147,7 @@ Non-Robolectric unit tests (including Phase 1 catalog, fit, license, and cancel-
   --tests "com.example.ChatHistoryTest" \
   --tests "com.example.JarvisArchitectureTest" \
   --tests "com.example.Phase1CatalogAndDownloadTest" \
+  --tests "com.example.Phase2ModelSwitchingTest" \
   --tests "com.example.GgufHeaderReaderTest" \
   --tests "com.example.LlamaCppRuntimeAndLifecycleTest" \
   --tests "com.example.ResumableModelDownloaderTest"

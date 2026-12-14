@@ -53,5 +53,6 @@ interface LocalInferenceRuntime {
         injectedMemories: List<MemoryFactEntity>,
         screenContext: ScreenCaptureContext?,
         history: List<ChatTurn> = emptyList(),
+        extraUserContext: List<String> = emptyList(),
     ): Flow<InferenceChunk>
 }

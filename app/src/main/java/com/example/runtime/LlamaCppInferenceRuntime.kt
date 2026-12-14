@@ -41,6 +41,9 @@ class LlamaCppInferenceRuntime(
     @Volatile
     private var chatTemplate: String? = null
 
+    @Volatile
+    private var activeContextWindow: Int = 0
+
     override fun isRuntimeAvailable(): Boolean = bridge.isNativeLibraryLoaded()
 
     override suspend fun loadModel(model: LocalModelSpec, config: InferenceConfig): ModelLoadResult {
@@ -104,6 +107,7 @@ class LlamaCppInferenceRuntime(
                     nativeHandle = 0L
                     loadedModelId = null
                     chatTemplate = null
+                    activeContextWindow = 0
                 }
             }
             if (previousHandle != 0L) {
@@ -126,6 +130,7 @@ class LlamaCppInferenceRuntime(
                     nativeHandle = handle
                     loadedModelId = model.id
                     chatTemplate = template
+                    activeContextWindow = effectiveCtx
                 }
                 ModelLoadResult.Loaded(
                     model = model,
@@ -149,6 +154,7 @@ class LlamaCppInferenceRuntime(
                     nativeHandle = 0L
                     loadedModelId = null
                     chatTemplate = null
+                    activeContextWindow = 0
                 }
             }
             if (handle != 0L) {
@@ -164,6 +170,7 @@ class LlamaCppInferenceRuntime(
         injectedMemories: List<MemoryFactEntity>,
         screenContext: ScreenCaptureContext?,
         history: List<ChatTurn>,
+        extraUserContext: List<String>,
     ): Flow<InferenceChunk> {
         val (activeHandle, activeModelId, activeTemplate) = synchronized(handleLock) {
             Triple(nativeHandle, loadedModelId, chatTemplate)
@@ -174,20 +181,38 @@ class LlamaCppInferenceRuntime(
             }
         }
 
-        fun render(turns: List<ChatTurn>) = formatPrompt(
+        fun render(turns: List<ChatTurn>, digest: List<String>) = formatPrompt(
             userPrompt = prompt,
             memories = injectedMemories,
             screenContext = screenContext,
             templateHint = activeTemplate,
             history = turns,
+            conversationDigest = digest,
         )
 
-        // Drop the oldest turns until the prompt leaves room for the reply. This estimates
-        // 3 UTF-8 bytes per token; the retry below catches text that tokenizes more densely.
-        val promptByteBudget = (config.contextWindow - config.maxOutputTokens) * 3
+        // Fit prompt inside the active model's own context window:
+        // 1. First shorten long assistant replies in older turns (keeps user facts verbatim).
+        // 2. If still too big, move oldest turns into a compact key-points digest.
+        val effectiveCtx = synchronized(handleLock) { activeContextWindow }.takeIf { it > 0 } ?: config.contextWindow
+        val promptByteBudget = (effectiveCtx - config.maxOutputTokens).coerceAtLeast(256) * 3
         var turns = history
-        while (turns.isNotEmpty() && render(turns).toByteArray(StandardCharsets.UTF_8).size > promptByteBudget) {
+        val droppedTurns = mutableListOf<ChatTurn>()
+        var digest = ChatHistory.buildKeyPointsDigest(emptyList(), extraUserContext, maxChars = 600)
+
+        if (render(turns, digest).toByteArray(StandardCharsets.UTF_8).size > promptByteBudget) {
+            turns = ChatHistory.compactLongAssistantReplies(turns)
+        }
+        while (turns.isNotEmpty() && render(turns, digest).toByteArray(StandardCharsets.UTF_8).size > promptByteBudget) {
+            droppedTurns.add(turns.first())
             turns = turns.drop(1)
+            digest = ChatHistory.buildKeyPointsDigest(
+                droppedTurns = droppedTurns,
+                extraUserStatements = extraUserContext,
+                maxChars = (promptByteBudget / 3).coerceIn(200, 900),
+            )
+        }
+        while (digest.isNotEmpty() && render(turns, digest).toByteArray(StandardCharsets.UTF_8).size > promptByteBudget) {
+            digest = digest.drop(1)
         }
 
         return callbackFlow {
@@ -247,15 +272,26 @@ class LlamaCppInferenceRuntime(
 
                     fun complete() = bridge.startCompletion(
                         handle = activeHandle,
-                        prompt = render(turns),
+                        prompt = render(turns, digest),
                         maxTokens = config.maxOutputTokens,
                         callback = onToken,
                     )
 
                     var result = complete()
-                    // -5: too long for n_ctx. Nothing was generated, so retry with less history.
-                    while (result == -5 && turns.isNotEmpty() && !streamCancelled.get()) {
-                        turns = turns.drop((turns.size / 2).coerceAtLeast(1))
+                    // -5: too long for n_ctx. Nothing was generated, so move older turns into the digest and retry.
+                    while (result == -5 && (turns.isNotEmpty() || digest.isNotEmpty()) && !streamCancelled.get()) {
+                        if (turns.isNotEmpty()) {
+                            val dropCount = (turns.size / 2).coerceAtLeast(1)
+                            droppedTurns.addAll(turns.take(dropCount))
+                            turns = turns.drop(dropCount)
+                            digest = ChatHistory.buildKeyPointsDigest(
+                                droppedTurns = droppedTurns,
+                                extraUserStatements = extraUserContext,
+                                maxChars = (promptByteBudget / 4).coerceIn(180, 600),
+                            )
+                        } else {
+                            digest = digest.drop((digest.size / 2).coerceAtLeast(1))
+                        }
                         result = complete()
                     }
                     result
@@ -315,12 +351,17 @@ class LlamaCppInferenceRuntime(
             screenContext: ScreenCaptureContext?,
             templateHint: String?,
             history: List<ChatTurn> = emptyList(),
+            conversationDigest: List<String> = emptyList(),
         ): String {
             val systemContext = buildString {
                 append("You are PALM, a private offline-first Android AI assistant.")
                 if (memories.isNotEmpty()) {
                     append("\nSaved notes and facts from the user (use these facts to answer accurately when relevant; never contradict them):\n")
                     memories.forEach { append("- ${it.keyLabel}: ${it.content}\n") }
+                }
+                if (conversationDigest.isNotEmpty()) {
+                    append("\nEarlier points from this conversation (remember and use these facts when answering):\n")
+                    conversationDigest.forEach { append("- $it\n") }
                 }
                 if (screenContext != null && screenContext.isExplicitVisibleSession) {
                     val cleanLabels = screenContext.detectedUiElements
