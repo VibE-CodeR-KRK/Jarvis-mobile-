@@ -30,11 +30,11 @@ jobs:
 
       - name: Install NDK and CMake
         run: |
-          sdkmanager "platforms;android-36" \
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-36.1" \
             "build-tools;36.0.0" \
             "ndk;27.2.12479018" \
             "cmake;3.22.1"
-          yes | sdkmanager --licenses
 
       - name: Get llama.cpp b5400
         run: |
