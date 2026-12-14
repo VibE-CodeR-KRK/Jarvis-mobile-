@@ -13,6 +13,7 @@ data class ExtractedMemoryCandidate(
 data class ExtractionOutcome(
     val candidates: List<ExtractedMemoryCandidate>,
     val blockedExplicitSecret: Boolean = false,
+    val isPureSecretStatement: Boolean = false,
 )
 
 /**
@@ -113,19 +114,23 @@ object UserMemoryExtractor {
 
         val results = linkedMapOf<String, ExtractedMemoryCandidate>()
         var blockedExplicitSecret = false
+        var blockedSentenceCount = 0
+        var nonEmptySentenceCount = 0
 
         val sentences = raw.split(Regex("(?<=[.!?\\n])\\s+"))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
 
         for (sentence in sentences) {
+            nonEmptySentenceCount++
             // Never extract from questions.
             if (sentence.endsWith("?")) continue
 
             val explicitMatch = EXPLICIT_REMEMBER_REGEX.find(sentence)
             if (SensitiveDataGuard.containsSensitiveData(sentence)) {
-                if (explicitMatch != null) {
+                if (explicitMatch != null || SensitiveDataGuard.isSecretAssignment(sentence)) {
                     blockedExplicitSecret = true
+                    blockedSentenceCount++
                 }
                 continue
             }
@@ -153,9 +158,15 @@ object UserMemoryExtractor {
             }
         }
 
+        val isPureSecret = blockedExplicitSecret &&
+            results.isEmpty() &&
+            blockedSentenceCount > 0 &&
+            blockedSentenceCount == nonEmptySentenceCount
+
         return ExtractionOutcome(
             candidates = results.values.toList(),
             blockedExplicitSecret = blockedExplicitSecret,
+            isPureSecretStatement = isPureSecret,
         )
     }
 

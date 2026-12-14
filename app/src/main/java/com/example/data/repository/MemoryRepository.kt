@@ -462,16 +462,31 @@ class MemoryRepository(
             return if (tokens.isEmpty()) "" else tokens.joinToString(" OR ") { "${it}*" }
         }
 
+        private val SPELLING_EQUIVALENTS = mapOf(
+            "favourite" to "favorite",
+            "favorite" to "favourite",
+            "colour" to "color",
+            "color" to "colour",
+            "organisation" to "organization",
+            "organization" to "organisation",
+        )
+
         fun sanitizeFtsQueryForRetrieval(raw: String): String {
-            val tokens = raw
+            val baseTokens = raw
                 .lowercase()
                 .replace(Regex("[^a-z0-9_\\s]"), " ")
                 .trim()
                 .split(Regex("\\s+"))
                 .filter { it.length >= 3 && it !in RETRIEVAL_STOP_WORDS }
                 .distinct()
-                .take(6)
-            return if (tokens.isEmpty()) "" else tokens.joinToString(" OR ") { "${it}*" }
+            val expanded = baseTokens
+                .flatMap { token ->
+                    val alt = SPELLING_EQUIVALENTS[token]
+                    if (alt != null) listOf(token, alt) else listOf(token)
+                }
+                .distinct()
+                .take(8)
+            return if (expanded.isEmpty()) "" else expanded.joinToString(" OR ") { "${it}*" }
         }
     }
 }

@@ -117,4 +117,34 @@ object MemoryContextBuilder {
         }
         return fact
     }
+
+    /**
+     * Renders a memory fact as a clear third-person sentence about the USER so compact models
+     * (like 0.5B/1.5B) do not echo "Key: Value" or confuse the user's preferences with their own.
+     */
+    fun formatForPrompt(fact: MemoryFactEntity): String {
+        val key = fact.keyLabel.trim()
+        val value = fact.content.trim().trimEnd('.')
+        return when {
+            key.equals(UserMemoryExtractor.KEY_USER_NAME, ignoreCase = true) ->
+                "The user's name is $value."
+            key.equals(UserMemoryExtractor.KEY_BIRTH_DATE, ignoreCase = true) ->
+                "The user's birth date is $value."
+            key.equals(UserMemoryExtractor.KEY_AGE, ignoreCase = true) ->
+                "The user is $value years old."
+            key.equals(UserMemoryExtractor.KEY_LOCATION, ignoreCase = true) ->
+                "The user lives in $value."
+            key.equals(UserMemoryExtractor.KEY_LANGUAGES, ignoreCase = true) ->
+                "The user speaks $value."
+            key.equals(UserMemoryExtractor.KEY_ROLE, ignoreCase = true) ->
+                "The user works as: $value."
+            key.equals(UserMemoryExtractor.KEY_PROJECT, ignoreCase = true) ->
+                "The user is working on: $value."
+            key.startsWith("Favorite ", ignoreCase = true) -> {
+                val topic = key.removePrefix("Favorite ").removePrefix("favorite ").lowercase(Locale.US)
+                "The user's favorite $topic is $value."
+            }
+            else -> "$key: $value"
+        }
+    }
 }

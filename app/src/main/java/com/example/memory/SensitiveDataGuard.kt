@@ -32,6 +32,7 @@ object SensitiveDataGuard {
     private val CANDIDATE_DIGIT_SEQUENCE = Regex("(?:\\d[\\s-]?){13,19}")
     private val FOUR_BY_FOUR_CARD = Regex("\\b\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{3,4}\\b")
     private val TWELVE_CONSECUTIVE_DIGITS = Regex("\\b\\d{12}\\b")
+    private val ASSIGNMENT_OPERATOR = Regex("(\\b(?:is|was|are|equals)\\b|[:=])", RegexOption.IGNORE_CASE)
 
     /**
      * Returns true if [text] contains a password/token, payment card number, or government ID
@@ -54,6 +55,17 @@ object SensitiveDataGuard {
         if (containsLuhnValidCard(trimmed)) return true
         if (TWELVE_CONSECUTIVE_DIGITS.containsMatchIn(trimmed)) return true
         return false
+    }
+
+    /**
+     * Returns true when a non-question sentence looks like the user is sharing/assigning
+     * a secret value (e.g., "my phone password is ...", "the api key for my model is ..."),
+     * so PALM can warn the user and avoid echoing the secret back.
+     */
+    fun isSecretAssignment(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.endsWith("?")) return false
+        return containsSensitiveData(trimmed) && ASSIGNMENT_OPERATOR.containsMatchIn(trimmed)
     }
 
     private fun containsCardLengthDigits(text: String): Boolean {

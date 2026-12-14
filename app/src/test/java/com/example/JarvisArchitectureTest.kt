@@ -101,7 +101,7 @@ class JarvisArchitectureTest {
     @Test
     fun `retrieval filters stop words, includes unpinned user notes, and ranks user notes ahead of starter notes`() = runTest {
         assertEquals(
-            "favorite* OR color*",
+            "favorite* OR favourite* OR color* OR colour*",
             MemoryRepository.sanitizeFtsQueryForRetrieval("Do you know what my favorite color is?"),
         )
 
@@ -132,7 +132,7 @@ class JarvisArchitectureTest {
             templateHint = "<|im_start|>system",
         )
         assertTrue(prompt.contains("Saved notes and facts from the user"))
-        assertTrue(prompt.contains("User Name: Sam"))
+        assertTrue(prompt.contains("The user's name is Sam."))
     }
 
     @Test

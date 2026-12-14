@@ -475,10 +475,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     title = prompt.take(36),
                     modelId = activeModel.id,
                 )
-            // Read earlier turns before the new message is stored.
+            // Read earlier turns before the new message is stored, omitting secret assignments from model context.
             val rawPairs = memoryRepository.observeMessages(convId).first().map { it.role to it.content }
-            val history = ChatHistory.pairTurns(rawPairs)
-            val unansweredUser = ChatHistory.unansweredUserStatements(rawPairs)
+            val safeRawPairs = rawPairs.filterNot { (role, content) ->
+                role == "USER" && com.example.memory.SensitiveDataGuard.isSecretAssignment(content)
+            }
+            val history = ChatHistory.pairTurns(safeRawPairs)
+            val unansweredUser = ChatHistory.unansweredUserStatements(safeRawPairs)
             uiSlice.update { it.copy(activeConversationId = convId) }
             streamingSlice.value = StreamingSlice(streamingResponse = "", streamingTps = 0f)
 
@@ -498,15 +501,33 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 ?.toBooleanStrictOrNull() ?: true
 
             // Extract facts ONLY from the USER's own message — never from screen text, files, web pages, or replies.
-            if (memoryEnabled) {
-                val extraction = UserMemoryExtractor.extract(prompt)
-                if (extraction.blockedExplicitSecret) {
-                    uiSlice.update {
-                        it.copy(
-                            runtimeNotice = "For your privacy, PALM didn't save that because it looked like a password, card, or ID number."
-                        )
-                    }
+            val extraction = UserMemoryExtractor.extract(prompt)
+            if (extraction.blockedExplicitSecret) {
+                uiSlice.update {
+                    it.copy(
+                        runtimeNotice = "Not saved to memory: PALM never stores passwords, API keys, card numbers, or ID numbers."
+                    )
                 }
+            }
+            if (extraction.isPureSecretStatement) {
+                memoryRepository.appendMessage(
+                    conversationId = convId,
+                    role = "ASSISTANT",
+                    content = "I didn't save that to memory, and I won't repeat it back. PALM never stores passwords, API keys, card numbers, or government ID numbers.",
+                    modelName = "PALM Privacy Guard",
+                    backendName = activeModel.compatibleBackend.displayName,
+                    tokensPerSec = 0f,
+                    ttftMs = 0,
+                    tokenCount = 0,
+                    isSimulatedRuntime = false,
+                )
+                if (generationJob === currentJob) {
+                    generationJob = null
+                    streamingSlice.value = StreamingSlice()
+                }
+                return@launch
+            }
+            if (memoryEnabled) {
                 val savedTokens = mutableListOf<MemorySaveUndoToken>()
                 for (candidate in extraction.candidates) {
                     val token = memoryRepository.upsertFactReplacingSameKey(

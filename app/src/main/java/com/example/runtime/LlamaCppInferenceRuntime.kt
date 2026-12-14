@@ -354,13 +354,13 @@ class LlamaCppInferenceRuntime(
             conversationDigest: List<String> = emptyList(),
         ): String {
             val systemContext = buildString {
-                append("You are PALM, a private offline-first Android AI assistant.")
+                append("You are PALM, a private offline assistant. Reply naturally; never echo the user or repeat secrets.")
                 if (memories.isNotEmpty()) {
-                    append("\nSaved notes and facts from the user (use these facts to answer accurately when relevant; never contradict them):\n")
-                    memories.forEach { append("- ${it.keyLabel}: ${it.content}\n") }
+                    append("\nSaved notes and facts from the user (about the USER, not you):\n")
+                    memories.forEach { append("- ${com.example.memory.MemoryContextBuilder.formatForPrompt(it)}\n") }
                 }
                 if (conversationDigest.isNotEmpty()) {
-                    append("\nEarlier points from this conversation (remember and use these facts when answering):\n")
+                    append("\nEarlier points from the user:\n")
                     conversationDigest.forEach { append("- $it\n") }
                 }
                 if (screenContext != null && screenContext.isExplicitVisibleSession) {

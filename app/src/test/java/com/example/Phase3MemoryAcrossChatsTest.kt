@@ -110,6 +110,43 @@ class Phase3MemoryAcrossChatsTest {
         val mixed = UserMemoryExtractor.extract("My name is Sam. Remember that my password is hunter2.")
         assertEquals(listOf("User Name"), mixed.candidates.map { it.keyLabel })
         assertTrue(mixed.blockedExplicitSecret)
+        assertFalse(mixed.isPureSecretStatement)
+
+        // Declarative secret statements (without "remember that") must trigger privacy guard reply.
+        val phonePwd = UserMemoryExtractor.extract("my phone password is test134")
+        assertTrue(phonePwd.candidates.isEmpty())
+        assertTrue(phonePwd.blockedExplicitSecret)
+        assertTrue(phonePwd.isPureSecretStatement)
+
+        val apiKey = UserMemoryExtractor.extract("the api key for my model is such k ig ititigig oy")
+        assertTrue(apiKey.candidates.isEmpty())
+        assertTrue(apiKey.blockedExplicitSecret)
+        assertTrue(apiKey.isPureSecretStatement)
+
+        // Harmless questions mentioning "password" must NOT trigger privacy guard.
+        val question = UserMemoryExtractor.extract("How do I reset my password?")
+        assertFalse(question.blockedExplicitSecret)
+        assertFalse(question.isPureSecretStatement)
+    }
+
+    @Test
+    fun `prompt formats user memories as clear third-person sentences and fts expands uk us spelling`() {
+        val prompt = com.example.runtime.LlamaCppInferenceRuntime.formatPrompt(
+            userPrompt = "tell me about my favourite coding language",
+            memories = listOf(
+                MemoryFactEntity("m1", "FACT", "User Name", "Rishi", null, 1L, isPinned = true),
+                MemoryFactEntity("m2", "PREFERENCE", "Favorite Coding Language", "Python", null, 2L, isPinned = false),
+            ),
+            screenContext = null,
+            templateHint = "<|im_start|>",
+        )
+        assertTrue(prompt.contains("The user's name is Rishi."))
+        assertTrue(prompt.contains("The user's favorite coding language is Python."))
+        assertTrue(prompt.contains("never echo"))
+
+        val fts = MemoryRepository.sanitizeFtsQueryForRetrieval("tell me about my favourite coding language")
+        assertTrue(fts.contains("favourite*"))
+        assertTrue(fts.contains("favorite*"))
     }
 
     @Test
