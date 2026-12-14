@@ -13,6 +13,7 @@ data class InferenceChunk(
     val ttftMs: Int,
     val totalTokens: Int,
     val isSimulated: Boolean = false,
+    val hitTokenLimit: Boolean = false,
 )
 
 data class InferenceConfig(
@@ -22,7 +23,7 @@ data class InferenceConfig(
     val kvCacheQuant: String = "Q8_0",
     val maxModelRamMb: Int = 3800,
     val safetyMarginMb: Int = 750,
-    val maxOutputTokens: Int = 512,
+    val maxOutputTokens: Int = 1024,
 )
 
 sealed class ModelLoadResult {
@@ -51,5 +52,6 @@ interface LocalInferenceRuntime {
         config: InferenceConfig,
         injectedMemories: List<MemoryFactEntity>,
         screenContext: ScreenCaptureContext?,
+        history: List<ChatTurn> = emptyList(),
     ): Flow<InferenceChunk>
 }

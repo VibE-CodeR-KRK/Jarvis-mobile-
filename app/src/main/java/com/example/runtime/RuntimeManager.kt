@@ -125,6 +125,7 @@ class RuntimeManager(
         prompt: String,
         injectedMemories: List<MemoryFactEntity>,
         screenContext: ScreenCaptureContext?,
+        history: List<ChatTurn> = emptyList(),
     ): Flow<InferenceChunk> = flow {
         val session = lifecycleMutex.withLock {
             val model = _activeModel.value
@@ -150,6 +151,7 @@ class RuntimeManager(
                     config = session.config,
                     injectedMemories = injectedMemories,
                     screenContext = screenContext,
+                    history = history,
                 )
             )
         } finally {

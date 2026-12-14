@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.JarvisApplication
+import com.example.runtime.ChatHistory
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MemoryFactEntity
 import com.example.data.local.MessageEntity
@@ -369,6 +370,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     title = prompt.take(36),
                     modelId = activeModel.id,
                 )
+            // Read earlier turns before the new message is stored.
+            val history = ChatHistory.pairTurns(
+                memoryRepository.observeMessages(convId).first().map { it.role to it.content }
+            )
             uiSlice.update {
                 it.copy(
                     activeConversationId = convId,
@@ -412,7 +417,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     prompt = prompt,
                     injectedMemories = memories,
                     screenContext = screenCtx,
+                    history = history,
                 ).collect { chunk ->
+                    if (chunk.hitTokenLimit) {
+                        uiSlice.update {
+                            it.copy(runtimeNotice = "Reply stopped at the length limit. Send \"continue\" for more.")
+                        }
+                    }
                     if (chunk.textDelta.isNotEmpty()) {
                         fullText.append(chunk.textDelta)
                     }

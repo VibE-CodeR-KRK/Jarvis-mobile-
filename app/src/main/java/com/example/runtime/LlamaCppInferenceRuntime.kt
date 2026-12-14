@@ -4,9 +4,11 @@ import com.example.data.local.MemoryFactEntity
 import com.example.domain.model.LocalModelSpec
 import com.example.domain.model.RuntimeBackend
 import com.example.domain.model.ScreenCaptureContext
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
@@ -161,6 +163,7 @@ class LlamaCppInferenceRuntime(
         config: InferenceConfig,
         injectedMemories: List<MemoryFactEntity>,
         screenContext: ScreenCaptureContext?,
+        history: List<ChatTurn>,
     ): Flow<InferenceChunk> {
         val (activeHandle, activeModelId, activeTemplate) = synchronized(handleLock) {
             Triple(nativeHandle, loadedModelId, chatTemplate)
@@ -171,12 +174,21 @@ class LlamaCppInferenceRuntime(
             }
         }
 
-        val formattedPrompt = formatPrompt(
+        fun render(turns: List<ChatTurn>) = formatPrompt(
             userPrompt = prompt,
             memories = injectedMemories,
             screenContext = screenContext,
             templateHint = activeTemplate,
+            history = turns,
         )
+
+        // Drop the oldest turns until the prompt leaves room for the reply. This estimates
+        // 3 UTF-8 bytes per token; the retry below catches text that tokenizes more densely.
+        val promptByteBudget = (config.contextWindow - config.maxOutputTokens) * 3
+        var turns = history
+        while (turns.isNotEmpty() && render(turns).toByteArray(StandardCharsets.UTF_8).size > promptByteBudget) {
+            turns = turns.drop(1)
+        }
 
         return callbackFlow {
             val startNs = System.nanoTime()
@@ -202,12 +214,10 @@ class LlamaCppInferenceRuntime(
                     return@submit
                 }
 
+                var pieceCount = 0
                 val rc = try {
-                    bridge.startCompletion(
-                        handle = activeHandle,
-                        prompt = formattedPrompt,
-                        maxTokens = config.maxOutputTokens,
-                    ) { bytes, isFirst ->
+                    val onToken = NativeTokenCallback { bytes, isFirst ->
+                        pieceCount++
                         val thermal = telemetryProvider.readThermalStatus()
                         if (thermal.shouldThrottleInference) {
                             Thread.sleep(60L)
@@ -234,6 +244,21 @@ class LlamaCppInferenceRuntime(
                             )
                         }
                     }
+
+                    fun complete() = bridge.startCompletion(
+                        handle = activeHandle,
+                        prompt = render(turns),
+                        maxTokens = config.maxOutputTokens,
+                        callback = onToken,
+                    )
+
+                    var result = complete()
+                    // -5: too long for n_ctx. Nothing was generated, so retry with less history.
+                    while (result == -5 && turns.isNotEmpty() && !streamCancelled.get()) {
+                        turns = turns.drop((turns.size / 2).coerceAtLeast(1))
+                        result = complete()
+                    }
+                    result
                 } finally {
                     synchronized(streamStateLock) {
                         nativeFinished = true
@@ -252,6 +277,7 @@ class LlamaCppInferenceRuntime(
                             ttftMs = ttftMs,
                             totalTokens = tokenCount,
                             isSimulated = false,
+                            hitTokenLimit = pieceCount >= config.maxOutputTokens,
                         )
                     )
                     close()
@@ -278,7 +304,8 @@ class LlamaCppInferenceRuntime(
                 }
                 future.cancel(false)
             }
-        }
+        // The default 64-slot buffer makes trySend drop text if the collector falls behind.
+        }.buffer(Channel.UNLIMITED)
     }
 
     companion object {
@@ -287,6 +314,7 @@ class LlamaCppInferenceRuntime(
             memories: List<MemoryFactEntity>,
             screenContext: ScreenCaptureContext?,
             templateHint: String?,
+            history: List<ChatTurn> = emptyList(),
         ): String {
             val systemContext = buildString {
                 append("You are PALM, a private offline-first Android AI assistant.")
@@ -312,24 +340,47 @@ class LlamaCppInferenceRuntime(
                 }
             }
 
+            fun past(render: (ChatTurn) -> String) = history.joinToString("") { render(it) }
+
             return when {
                 templateHint?.contains("<|im_start|>") == true -> {
                     "<|im_start|>system\n$systemContext<|im_end|>\n" +
+                        past {
+                            "<|im_start|>user\n${it.user}<|im_end|>\n" +
+                                "<|im_start|>assistant\n${it.assistant}<|im_end|>\n"
+                        } +
                         "<|im_start|>user\n$userPrompt<|im_end|>\n<|im_start|>assistant\n"
                 }
                 templateHint?.contains("<|user|>") == true -> {
-                    "<|system|>\n$systemContext<|end|>\n<|user|>\n$userPrompt<|end|>\n<|assistant|>\n"
+                    "<|system|>\n$systemContext<|end|>\n" +
+                        past { "<|user|>\n${it.user}<|end|>\n<|assistant|>\n${it.assistant}<|end|>\n" } +
+                        "<|user|>\n$userPrompt<|end|>\n<|assistant|>\n"
                 }
                 templateHint?.contains("<start_of_turn>") == true -> {
-                    "<start_of_turn>user\n$systemContext\n\n$userPrompt<end_of_turn>\n<start_of_turn>model\n"
+                    // Gemma has no system role, so the context goes in the first user turn.
+                    val users = history.map { it.user } + userPrompt
+                    buildString {
+                        users.forEachIndexed { index, user ->
+                            append("<start_of_turn>user\n")
+                            if (index == 0) append("$systemContext\n\n")
+                            append("$user<end_of_turn>\n<start_of_turn>model\n")
+                            history.getOrNull(index)?.let { append("${it.assistant}<end_of_turn>\n") }
+                        }
+                    }
                 }
                 templateHint?.contains("<|start_header_id|>") == true -> {
                     "<|start_header_id|>system<|end_header_id|>\n\n$systemContext<|eot_id|>" +
+                        past {
+                            "<|start_header_id|>user<|end_header_id|>\n\n${it.user}<|eot_id|>" +
+                                "<|start_header_id|>assistant<|end_header_id|>\n\n${it.assistant}<|eot_id|>"
+                        } +
                         "<|start_header_id|>user<|end_header_id|>\n\n$userPrompt<|eot_id|>" +
                         "<|start_header_id|>assistant<|end_header_id|>\n\n"
                 }
                 else -> {
-                    "System: $systemContext\n\nUser: $userPrompt\nAssistant:"
+                    "System: $systemContext\n\n" +
+                        past { "User: ${it.user}\nAssistant: ${it.assistant}\n" } +
+                        "User: $userPrompt\nAssistant:"
                 }
             }
         }
