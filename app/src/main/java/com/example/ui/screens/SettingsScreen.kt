@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -17,7 +18,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -41,6 +47,45 @@ fun SettingsScreen(
     onClearAllLocalMemory: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var showWipeConfirmDialog by remember { mutableStateOf(false) }
+
+    if (showWipeConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showWipeConfirmDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Wipe Local Room Database?") },
+            text = {
+                Text(
+                    text = "This permanently deletes all conversations, memory facts, and agent logs stored on this device. Model files are not removed.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showWipeConfirmDialog = false
+                        onClearAllLocalMemory()
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag("settings_confirm_clear_db_button"),
+                ) {
+                    Text("Wipe Data")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showWipeConfirmDialog = false },
+                    modifier = Modifier.testTag("settings_cancel_clear_db_button"),
+                ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
     Column(modifier = modifier.fillMaxSize()) {
         SubScreenTopBar(
             title = "Settings",
@@ -66,8 +111,8 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(14.dp))
                     ToggleRow(
-                        title = "Confirm App Launches",
-                        subtitle = "Accessibility device control is removed in PALM V1. Pause for confirmation before opening other apps.",
+                        title = "Require Audit Confirmation",
+                        subtitle = "Accessibility device control and app launching are disabled in PALM V1. Keep confirmation enabled when reviewing audit entries.",
                         checked = state.requireAgentConfirmation,
                         onCheckedChange = onSetRequireAgentConfirm,
                         testTag = "settings_agent_confirm_switch",
@@ -194,7 +239,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
-                        onClick = onClearAllLocalMemory,
+                        onClick = { showWipeConfirmDialog = true },
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.error,
                         ),

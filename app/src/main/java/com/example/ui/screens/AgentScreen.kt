@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -61,6 +63,7 @@ fun AgentScreen(
     onAskAboutScreenInChat: () -> Unit,
     onApproveAction: (AgentActionLog) -> Unit,
     onDenyAction: (String) -> Unit,
+    onRefreshPermissions: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var dialogAction by remember { mutableStateOf<AgentActionLog?>(null) }
@@ -71,10 +74,17 @@ fun AgentScreen(
         onMediaProjectionResult(result.resultCode, result.data)
     }
 
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        onRefreshPermissions()
+    }
+
     dialogAction?.let { pending ->
         ActionConfirmationDialog(
             title = pending.title,
-            prompt = pending.confirmationPrompt ?: "Authorize this Android action?",
+            prompt = pending.confirmationPrompt
+                ?: "Record your decision for this local audit entry? PALM V1 does not launch apps or control your device.",
             targetApp = pending.targetApp,
             onApprove = {
                 onApproveAction(pending)
@@ -95,7 +105,7 @@ fun AgentScreen(
         item {
             SectionHeader(
                 title = "Screen & Privacy",
-                subtitle = "View-only MediaProjection · No device control in PALM V1",
+                subtitle = "View-only MediaProjection · Basic metadata only · No visual AI or device control",
             )
         }
 
@@ -116,7 +126,7 @@ fun AgentScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Screen View (MediaProjection)",
+                            text = "Screen Frame Capture (MediaProjection)",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -124,7 +134,7 @@ fun AgentScreen(
                     TelemetryPill(
                         label = when {
                             state.isScreenSessionActive -> "SHARING ACTIVE"
-                            state.screenCapture.isExplicitVisibleSession -> "FRAME READY"
+                            state.screenCapture.isExplicitVisibleSession -> "METADATA READY"
                             else -> "IDLE"
                         },
                         accentColor = when {
@@ -147,6 +157,36 @@ fun AgentScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
+
+                if (!state.areNotificationsEnabled) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.small)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .border(1.dp, CautionAmber.copy(alpha = 0.5f), MaterialTheme.shapes.small)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Notifications are disabled. Android 13+ may hide the active-capture indicator and shade Stop button. Keep PALM open or enable notifications.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            OutlinedButton(
+                                onClick = { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                modifier = Modifier.testTag("screen_enable_notifications_button"),
+                            ) {
+                                Text("Enable")
+                            }
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
@@ -185,7 +225,7 @@ fun AgentScreen(
                             onClick = onAskAboutScreenInChat,
                             modifier = Modifier.testTag("agent_ask_screen_button"),
                         ) {
-                            Text("Ask Chat")
+                            Text("Send Metadata")
                         }
                         OutlinedButton(
                             onClick = onClearScreenCapture,
@@ -218,10 +258,10 @@ fun AgentScreen(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "• Accessibility device control (taps, swipes, typing, silent UI tree scraping) is removed from V1.\n" +
-                        "• Screen capture is single-frame, per-session consent via Android MediaProjection with a persistent notification and Stop action.\n" +
+                    text = "• Accessibility device control (taps, swipes, typing, silent UI tree scraping), installed-app enumeration, and automatic app launching are removed from V1.\n" +
+                        "• Screen capture is single-frame, per-session consent via Android MediaProjection with a foreground indicator and Stop controls. PALM V1 reports basic frame metadata only (resolution and FLAG_SECURE check) and disposes the bitmap immediately; visual AI analysis is not implemented.\n" +
                         "• Local inference is default; nothing leaves your device unless you explicitly start a download.\n" +
-                        "• PDF / document selection and full persistent memory edit/export controls are planned for future releases.",
+                        "• Full persistent memory edit/export controls are planned for future releases.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

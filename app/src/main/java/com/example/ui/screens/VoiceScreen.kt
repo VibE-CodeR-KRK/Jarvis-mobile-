@@ -162,10 +162,18 @@ fun VoiceScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = voice.lastTranscript,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        text = voice.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (voice.lastTranscript.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = voice.lastTranscript,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(18.dp))
                     Row(

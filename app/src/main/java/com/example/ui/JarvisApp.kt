@@ -220,10 +220,14 @@ fun JarvisApp(
                                 viewModel.toggleScreenContextAttachment()
                             }
                             navigateTopLevel(JarvisRoutes.CHAT)
-                            viewModel.sendPrompt("Summarize the active visible screen snapshot.")
+                            viewModel.sendPrompt(
+                                rawPrompt = "Review the attached screen capture metadata (resolution and FLAG_SECURE status). Visual AI analysis is not implemented in PALM V1.",
+                                attachScreenContextOverride = true,
+                            )
                         },
                         onApproveAction = viewModel::approvePendingAction,
                         onDenyAction = viewModel::denyPendingAction,
+                        onRefreshPermissions = viewModel::refreshOsPermissions,
                     )
                 }
 

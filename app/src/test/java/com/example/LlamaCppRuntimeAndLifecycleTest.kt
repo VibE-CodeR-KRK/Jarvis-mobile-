@@ -294,6 +294,263 @@ class LlamaCppRuntimeAndLifecycleTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `h3 updatePolicy repeated ticks do not prevent idle unload and changing timeout resets timer`() = runTest {
+        val tempDir = Files.createTempDirectory("llama-h3-test").toFile()
+        try {
+            val ggufFile = File(tempDir, "qwen15.gguf").apply {
+                writeBytes(GgufHeaderReaderTest.buildSyntheticGguf())
+            }
+            val model = createInstalledSpec(
+                JarvisSampleCatalog.initialModels().first { it.id == "qwen25-1.5b-q4km" },
+                ggufFile,
+            )
+            val telemetry = FakeSystemTelemetryReader(availableRamMb = 4500)
+            val bridge = FakeNativeLlamaBridge(nativeLoaded = true)
+            val runtime = LlamaCppInferenceRuntime(telemetry, bridge)
+            val manager = RuntimeManager(
+                llamaRuntime = runtime,
+                telemetryProvider = telemetry,
+                memoryPressureObserver = MemoryPressureObserver(),
+                idleDelayMillis = { minutes -> minutes * 15L },
+            )
+
+            assertTrue(manager.loadModel(model, InferenceConfig()) is ModelLoadResult.Loaded)
+            // Repeated ticks with the same autoUnloadMinutes (10 -> 150ms) must NOT postpone unload
+            repeat(7) {
+                Thread.sleep(40L)
+                manager.updatePolicy(autoUnloadMinutes = 10, config = InferenceConfig())
+            }
+            assertNull("Expected idle unload despite repeated updatePolicy ticks", manager.activeModel.value)
+            assertTrue(bridge.unloaded.get())
+
+            // Changing timeout while idle resets timer cleanly (disabling with 0 keeps model loaded)
+            bridge.unloaded.set(false)
+            assertTrue(manager.loadModel(model, InferenceConfig()) is ModelLoadResult.Loaded)
+            manager.updatePolicy(autoUnloadMinutes = 0, config = InferenceConfig())
+            Thread.sleep(220L)
+            assertEquals(model.id, manager.activeModel.value?.id)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `m2 failed model switch unloads previous model and leaves activeModel null`() = runTest {
+        val tempDir = Files.createTempDirectory("llama-m2-test").toFile()
+        try {
+            val ggufFile = File(tempDir, "model.gguf").apply {
+                writeBytes(GgufHeaderReaderTest.buildSyntheticGguf())
+            }
+            val modelA = createInstalledSpec(
+                JarvisSampleCatalog.initialModels().first { it.id == "qwen25-1.5b-q4km" },
+                ggufFile,
+            )
+            val modelB = createInstalledSpec(
+                JarvisSampleCatalog.initialModels().first { it.id == "qwen25-3b-q4km" },
+                ggufFile,
+            )
+            val telemetry = FakeSystemTelemetryReader(availableRamMb = 4500)
+            val bridge = FakeNativeLlamaBridge(nativeLoaded = true)
+            val runtime = LlamaCppInferenceRuntime(telemetry, bridge)
+            val manager = RuntimeManager(runtime, telemetry, MemoryPressureObserver())
+
+            assertTrue(manager.loadModel(modelA, InferenceConfig()) is ModelLoadResult.Loaded)
+            assertEquals(modelA.id, manager.activeModel.value?.id)
+
+            bridge.scriptedLoadHandle = 0L
+            val switchRes = manager.loadModel(modelB, InferenceConfig())
+            assertTrue(switchRes is ModelLoadResult.LoadError)
+            assertTrue("Expected old model to be unloaded before loading replacement", bridge.unloaded.get())
+            assertNull("Expected activeModel to be null after failed switch", manager.activeModel.value)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `unloadActiveModel preempts running decode cancels and joins generation job and avoids stale cancel`() = runTest {
+        val tempDir = Files.createTempDirectory("llama-unload-join-test").toFile()
+        try {
+            val ggufFile = File(tempDir, "model.gguf").apply {
+                writeBytes(GgufHeaderReaderTest.buildSyntheticGguf())
+            }
+            val model = createInstalledSpec(
+                JarvisSampleCatalog.initialModels().first { it.id == "qwen25-1.5b-q4km" },
+                ggufFile,
+            )
+            val telemetry = FakeSystemTelemetryReader(availableRamMb = 4500)
+            val bridge = FakeNativeLlamaBridge(nativeLoaded = true).apply {
+                delayPerTokenMs = 60L
+                scriptedBytePieces = List(40) { "tok ".toByteArray() }
+            }
+            val runtime = LlamaCppInferenceRuntime(telemetry, bridge)
+            val manager = RuntimeManager(runtime, telemetry, MemoryPressureObserver())
+
+            assertTrue(manager.loadModel(model, InferenceConfig()) is ModelLoadResult.Loaded)
+            var genFinished = false
+            val genJob = launch {
+                try {
+                    manager.streamCompletion("Long", emptyList(), null).collect { }
+                } finally {
+                    genFinished = true
+                }
+            }
+            manager.registerGenerationJob(genJob)
+            // Wait until native completion actually starts
+            var waited = 0
+            while (bridge.startCompletionCalls == 0 && waited < 100) {
+                delay(10L)
+                waited++
+            }
+            assertTrue("Expected streamCompletion to enter native startCompletion", bridge.startCompletionCalls > 0)
+
+            manager.unloadActiveModel("Manual unload")
+            assertTrue("Expected unloadActiveModel to join active generation job", genFinished)
+            assertTrue("Expected cancel before unload", bridge.cancelEverRequested.get())
+            assertTrue("Expected native unload called", bridge.unloaded.get())
+            assertNull(manager.activeModel.value)
+            assertFalse(manager.isGenerating.value)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `runtime manager defers config updates during generation and guards against stale completion`() = runTest {
+        val tempDir = Files.createTempDirectory("llama-gen-guard-test").toFile()
+        try {
+            val ggufFile = File(tempDir, "model.gguf").apply {
+                writeBytes(GgufHeaderReaderTest.buildSyntheticGguf())
+            }
+            val model = createInstalledSpec(
+                JarvisSampleCatalog.initialModels().first { it.id == "qwen25-1.5b-q4km" },
+                ggufFile,
+            )
+            val telemetry = FakeSystemTelemetryReader(availableRamMb = 4500)
+            val bridge = FakeNativeLlamaBridge(nativeLoaded = true)
+            val runtime = LlamaCppInferenceRuntime(telemetry, bridge)
+            val manager = RuntimeManager(runtime, telemetry, MemoryPressureObserver())
+            assertTrue(manager.loadModel(model, InferenceConfig(maxOutputTokens = 128)) is ModelLoadResult.Loaded)
+
+            // Pause stream #1 mid-flight, update policy, and ensure stale expectedJob cancellation does not stop stream #2
+            val firstStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseFirst = kotlinx.coroutines.CompletableDeferred<Unit>()
+            bridge.onBeforeFirstToken = {
+                firstStarted.complete(Unit)
+                kotlinx.coroutines.runBlocking { releaseFirst.await() }
+            }
+            val job1 = launch {
+                manager.streamCompletion("First", emptyList(), null).collect { }
+            }
+            manager.registerGenerationJob(job1)
+            firstStarted.await()
+            assertTrue(manager.isGenerating.value)
+
+            // Update policy mid-generation: must be deferred until generation completes
+            manager.updatePolicy(autoUnloadMinutes = 10, config = InferenceConfig(maxOutputTokens = 64))
+
+            // Start a mock newer job registration and ensure cancelling stale job1 is ignored
+            val fakeNewJob = launch { delay(500L) }
+            manager.registerGenerationJob(fakeNewJob)
+            manager.cancelGeneration(expectedJob = job1)
+            assertTrue("Expected newer registered job to remain active", fakeNewJob.isActive)
+            fakeNewJob.cancel()
+
+            releaseFirst.complete(Unit)
+            job1.join()
+            assertFalse(manager.isGenerating.value)
+            assertEquals(128, bridge.lastMaxTokens)
+
+            // Next generation picks up the deferred config (64)
+            bridge.onBeforeFirstToken = null
+            manager.streamCompletion("Second", emptyList(), null).toList()
+            assertEquals(64, bridge.lastMaxTokens)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `streamCompletion cancelled before native start does not invoke startCompletion or leak cancel`() = runTest {
+        val tempDir = Files.createTempDirectory("llama-prestart-cancel-test").toFile()
+        try {
+            val ggufFile = File(tempDir, "model.gguf").apply {
+                writeBytes(GgufHeaderReaderTest.buildSyntheticGguf())
+            }
+            val model = createInstalledSpec(
+                JarvisSampleCatalog.initialModels().first { it.id == "qwen25-1.5b-q4km" },
+                ggufFile,
+            )
+            val telemetry = FakeSystemTelemetryReader(availableRamMb = 4500)
+            val bridge = FakeNativeLlamaBridge(nativeLoaded = true)
+            val runtime = LlamaCppInferenceRuntime(telemetry, bridge)
+            assertTrue(runtime.loadModel(model, InferenceConfig()) is ModelLoadResult.Loaded)
+
+            // Cancel a queued stream immediately using an undispatched/cancelled flow collector
+            val job1 = launch {
+                runtime.streamCompletion("Queued", model, InferenceConfig(), emptyList(), null).collect { }
+            }
+            job1.cancel()
+            job1.join()
+
+            // Wait briefly for any queued executor task to settle
+            delay(40L)
+            assertFalse("Pre-start cancelled stream must not leak cancel onto handle", bridge.cancelRequested.get())
+
+            bridge.scriptedBytePieces = listOf("ok".toByteArray())
+            val chunks = runtime.streamCompletion("Next", model, InferenceConfig(), emptyList(), null).toList()
+            assertEquals("ok", chunks.joinToString("") { it.textDelta })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `cancelGeneration joins expected job before returning`() = runTest {
+        val tempDir = Files.createTempDirectory("llama-cancel-join-test").toFile()
+        try {
+            val ggufFile = File(tempDir, "model.gguf").apply {
+                writeBytes(GgufHeaderReaderTest.buildSyntheticGguf())
+            }
+            val model = createInstalledSpec(
+                JarvisSampleCatalog.initialModels().first { it.id == "qwen25-1.5b-q4km" },
+                ggufFile,
+            )
+            val telemetry = FakeSystemTelemetryReader(availableRamMb = 4500)
+            val bridge = FakeNativeLlamaBridge(nativeLoaded = true).apply {
+                delayPerTokenMs = 60L
+                scriptedBytePieces = List(20) { "x".toByteArray() }
+            }
+            val runtime = LlamaCppInferenceRuntime(telemetry, bridge)
+            val manager = RuntimeManager(runtime, telemetry, MemoryPressureObserver())
+            assertTrue(manager.loadModel(model, InferenceConfig()) is ModelLoadResult.Loaded)
+
+            var cleanedUp = false
+            val job = launch {
+                try {
+                    manager.streamCompletion("Slow", emptyList(), null).collect { }
+                } finally {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        delay(40L)
+                        cleanedUp = true
+                    }
+                }
+            }
+            manager.registerGenerationJob(job)
+            var waited = 0
+            while (bridge.startCompletionCalls == 0 && waited < 100) {
+                delay(10L)
+                waited++
+            }
+            manager.cancelGeneration(expectedJob = job)
+            assertTrue("Expected cancelGeneration to join job cleanup", cleanedUp)
+            assertFalse(manager.isGenerating.value)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
 
 private class FakeSystemTelemetryReader(
@@ -310,10 +567,17 @@ private class FakeNativeLlamaBridge(
     private val nativeLoaded: Boolean,
 ) : NativeLlamaBridge {
     val cancelRequested = AtomicBoolean(false)
+    val cancelEverRequested = AtomicBoolean(false)
     val unloaded = AtomicBoolean(false)
+    @Volatile
+    var startCompletionCalls: Int = 0
+    @Volatile
+    var lastMaxTokens: Int = 0
+    var onBeforeFirstToken: (() -> Unit)? = null
     var scriptedBytePieces: List<ByteArray> = listOf("ok".toByteArray())
     var delayPerTokenMs: Long = 0L
     var scriptedReturnCode: Int = 0
+    var scriptedLoadHandle: Long = 42L
 
     override fun isNativeLibraryLoaded(): Boolean = nativeLoaded
     override fun loadErrorReason(): String? = if (nativeLoaded) null else "Fake missing .so"
@@ -325,7 +589,7 @@ private class FakeNativeLlamaBridge(
         nBatch: Int,
         kvQuant: String,
         useMmap: Boolean,
-    ): Long = if (nativeLoaded) 42L else 0L
+    ): Long = if (nativeLoaded) scriptedLoadHandle else 0L
 
     override fun readChatTemplate(handle: Long): String = "<|im_start|>{{prompt}}<|im_end|>"
 
@@ -335,18 +599,22 @@ private class FakeNativeLlamaBridge(
         maxTokens: Int,
         callback: NativeTokenCallback,
     ): Int {
+        startCompletionCalls++
+        lastMaxTokens = maxTokens
         if (scriptedReturnCode != 0) return scriptedReturnCode
-        cancelRequested.set(false)
+        if (cancelRequested.compareAndSet(true, false)) return -4
+        onBeforeFirstToken?.invoke()
         for ((idx, piece) in scriptedBytePieces.withIndex()) {
-            if (cancelRequested.get()) return -4
+            if (cancelRequested.compareAndSet(true, false)) return -4
             if (delayPerTokenMs > 0L) Thread.sleep(delayPerTokenMs)
-            if (cancelRequested.get()) return -4
+            if (cancelRequested.compareAndSet(true, false)) return -4
             callback.onTokenBytes(piece, idx == 0)
         }
         return 0
     }
 
     override fun requestCancel(handle: Long) {
+        cancelEverRequested.set(true)
         cancelRequested.set(true)
     }
 

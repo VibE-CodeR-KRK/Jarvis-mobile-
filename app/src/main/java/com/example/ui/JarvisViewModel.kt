@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -27,20 +28,25 @@ import com.example.domain.model.QuantizationLevel
 import com.example.domain.model.RamBudget
 import com.example.domain.model.RuntimeBackend
 import com.example.domain.model.ScreenCaptureContext
-import com.example.domain.model.SensitivityLevel
 import com.example.domain.model.VoiceAssistantState
 import com.example.runtime.InferenceConfig
 import com.example.runtime.ModelLoadResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class JarvisUiState(
     val models: List<LocalModelSpec> = emptyList(),
@@ -60,9 +66,9 @@ data class JarvisUiState(
     val memorySearchQuery: String = "",
     val memoryCategoryFilter: String = "ALL",
     val agentLogs: List<AgentActionLog> = emptyList(),
-    val isAccessibilityEnabled: Boolean = false,
     val screenCapture: ScreenCaptureContext = JarvisSampleCatalog.initialEmptyScreenCapture(),
     val isScreenSessionActive: Boolean = false,
+    val areNotificationsEnabled: Boolean = true,
     val permissions: List<PermissionModule> = emptyList(),
     val voiceState: VoiceAssistantState = VoiceAssistantState(),
     val isOnDeviceSttAvailable: Boolean = false,
@@ -108,12 +114,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private val uiSlice = MutableStateFlow(ChatAndFilterSlice())
     private var generationJob: Job? = null
+    private var stopJob: Job? = null
 
-    private val activeMessagesFlow = uiSlice.flatMapLatest { slice ->
-        val convId = slice.activeConversationId
-        if (convId == null) flowOf(emptyList())
-        else memoryRepository.observeMessages(convId)
+    private val activeMessagesFlow = combine(
+        uiSlice,
+        memoryRepository.conversations,
+    ) { slice, convs ->
+        slice.activeConversationId ?: convs.firstOrNull()?.id
     }
+        .distinctUntilChanged()
+        .flatMapLatest { convId ->
+            if (convId == null) flowOf(emptyList())
+            else memoryRepository.observeMessages(convId)
+        }
 
     private val filteredMemoriesFlow = uiSlice.flatMapLatest { slice ->
         memoryRepository.searchMemories(slice.memorySearchQuery)
@@ -155,7 +168,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             capture = capture,
             captureActive = captureActive,
             voice = voice,
-            accessibilityConnected = false,
         )
     }
 
@@ -194,7 +206,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             slice.memoryCategoryFilter == "ALL" || fact.category == slice.memoryCategoryFilter
         }
 
-        val accessibilityEnabled = false
+        val notificationsEnabled = areSystemNotificationsEnabled()
 
         JarvisUiState(
             models = resolvedModels,
@@ -222,11 +234,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             memorySearchQuery = slice.memorySearchQuery,
             memoryCategoryFilter = slice.memoryCategoryFilter,
             agentLogs = sys.audits,
-            isAccessibilityEnabled = accessibilityEnabled,
             screenCapture = sys.capture,
             isScreenSessionActive = sys.captureActive,
+            areNotificationsEnabled = notificationsEnabled,
             permissions = buildLivePermissionModules(
-                accessibilityEnabled = accessibilityEnabled,
+                notificationsEnabled = notificationsEnabled,
                 captureActive = sys.captureActive,
             ),
             voiceState = sys.voice,
@@ -248,7 +260,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             isNativeLlamaAvailable = runtimeManager.isNativeLlamaAvailable(),
             hardwareProfile = telemetryProvider.readHardwareProfile(),
             permissions = buildLivePermissionModules(
-                accessibilityEnabled = false,
+                notificationsEnabled = areSystemNotificationsEnabled(),
                 captureActive = false,
             ),
         ),
@@ -266,8 +278,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun areSystemNotificationsEnabled(): Boolean {
+        val runtimeGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(
+                app,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        return runtimeGranted && NotificationManagerCompat.from(app).areNotificationsEnabled()
+    }
+
     private fun buildLivePermissionModules(
-        accessibilityEnabled: Boolean,
+        notificationsEnabled: Boolean,
         captureActive: Boolean,
     ): List<PermissionModule> {
         val micGranted = ContextCompat.checkSelfPermission(
@@ -275,20 +296,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
 
-        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                app,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-
         return JarvisSampleCatalog.initialPermissions().map { mod ->
             val status = when (mod.id) {
                 "perm_mic" -> if (micGranted) PermissionStatus.GRANTED else PermissionStatus.DENIED
-                "perm_notifications" -> if (notifGranted) PermissionStatus.GRANTED else PermissionStatus.DENIED
-                "perm_accessibility" -> if (accessibilityEnabled) PermissionStatus.GRANTED else PermissionStatus.DENIED
+                "perm_notifications" -> if (notificationsEnabled) PermissionStatus.GRANTED else PermissionStatus.DENIED
                 "perm_mediaprojection" -> if (captureActive) PermissionStatus.GRANTED else PermissionStatus.DENIED
                 else -> PermissionStatus.DENIED
             }
@@ -325,7 +336,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         uiSlice.update { it.copy(attachScreenContext = !it.attachScreenContext) }
     }
 
-    fun sendPrompt(rawPrompt: String) {
+    fun sendPrompt(rawPrompt: String, attachScreenContextOverride: Boolean? = null) {
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty() || uiState.value.isGenerating) return
 
@@ -344,8 +355,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        generationJob?.cancel()
-        val job = viewModelScope.launch {
+        val prevStopJob = stopJob
+        val prevGenerationJob = generationJob
+        lateinit var currentJob: Job
+        currentJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            prevStopJob?.join()
+            if (prevGenerationJob != null && prevGenerationJob !== currentJob) {
+                prevGenerationJob.cancel()
+                prevGenerationJob.join()
+            }
             val convId = state.activeConversationId
                 ?: memoryRepository.createConversation(
                     title = prompt.take(36),
@@ -376,7 +394,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 emptyList()
             }
-            val screenCtx = if (state.attachScreenContext && state.screenCapture.isExplicitVisibleSession) {
+            val shouldAttachScreen = attachScreenContextOverride ?: state.attachScreenContext
+            val screenCtx = if (shouldAttachScreen && state.screenCapture.isExplicitVisibleSession) {
                 state.screenCapture
             } else {
                 null
@@ -387,6 +406,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             var lastTtft = 0
             var totalTokens = 0
 
+            var assistantSaved = false
             try {
                 runtimeManager.streamCompletion(
                     prompt = prompt,
@@ -419,6 +439,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         tokenCount = totalTokens,
                         isSimulatedRuntime = false,
                     )
+                    assistantSaved = true
                     uiSlice.update { slice ->
                         val point = InferenceMetricsSnapshot(
                             timestampLabel = "Now",
@@ -430,20 +451,56 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         slice.copy(metricsTimeline = (slice.metricsTimeline.takeLast(5) + point))
                     }
                 }
+            } catch (ce: CancellationException) {
+                val partial = fullText.toString()
+                if (!assistantSaved && partial.isNotBlank()) {
+                    withContext(NonCancellable) {
+                        val exists = memoryRepository.conversations.first().any { it.id == convId }
+                        if (exists) {
+                            memoryRepository.appendMessage(
+                                conversationId = convId,
+                                role = "ASSISTANT",
+                                content = partial,
+                                modelName = activeModel.displayName,
+                                backendName = activeModel.compatibleBackend.displayName,
+                                tokensPerSec = lastTps,
+                                ttftMs = lastTtft,
+                                tokenCount = totalTokens,
+                                isSimulatedRuntime = false,
+                            )
+                            assistantSaved = true
+                        }
+                    }
+                }
+                throw ce
             } catch (t: Throwable) {
-                uiSlice.update { it.copy(runtimeNotice = "Inference error: ${t.message}") }
+                if (generationJob === currentJob) {
+                    uiSlice.update { it.copy(runtimeNotice = "Inference error: ${t.message}") }
+                }
             } finally {
-                uiSlice.update { it.copy(streamingResponse = null, streamingTps = 0f) }
+                if (generationJob === currentJob) {
+                    generationJob = null
+                    uiSlice.update { it.copy(streamingResponse = null, streamingTps = 0f) }
+                }
             }
         }
-        generationJob = job
-        runtimeManager.registerGenerationJob(job)
+        generationJob = currentJob
+        runtimeManager.registerGenerationJob(currentJob)
+        currentJob.start()
     }
 
     fun stopGeneration() {
-        viewModelScope.launch {
-            runtimeManager.cancelGeneration()
-            uiSlice.update { it.copy(streamingResponse = null, streamingTps = 0f) }
+        val jobToStop = generationJob
+        val prevStop = stopJob
+        stopJob = viewModelScope.launch {
+            prevStop?.join()
+            runtimeManager.cancelGeneration(expectedJob = jobToStop)
+            jobToStop?.cancel()
+            jobToStop?.join()
+            if (generationJob === jobToStop) {
+                generationJob = null
+                uiSlice.update { it.copy(streamingResponse = null, streamingTps = 0f) }
+            }
         }
     }
 
@@ -489,6 +546,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 is DownloadPreflightResult.InvalidMetadata -> {
                     uiSlice.update { it.copy(runtimeNotice = preflight.reason) }
                 }
+                is DownloadPreflightResult.ServiceStartFailed -> {
+                    uiSlice.update { it.copy(runtimeNotice = preflight.reason) }
+                }
             }
         }
     }
@@ -524,6 +584,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     uiSlice.update { it.copy(runtimeNotice = "Insufficient free storage for custom model.") }
                 }
                 is DownloadPreflightResult.InvalidMetadata -> {
+                    uiSlice.update { it.copy(runtimeNotice = preflight.reason) }
+                }
+                is DownloadPreflightResult.ServiceStartFailed -> {
                     uiSlice.update { it.copy(runtimeNotice = preflight.reason) }
                 }
             }
@@ -664,15 +727,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun approvePendingAction(action: AgentActionLog) {
         viewModelScope.launch {
-            val launched = true
+            val resolution = agentController.resolveApproval(action)
             memoryRepository.updateAgentAuditStatus(
                 id = action.id,
-                status = if (launched) AgentStepStatus.COMPLETED else AgentStepStatus.DENIED,
-                durationMs = 120,
+                status = resolution.status,
+                durationMs = null,
             )
-            if (!launched) {
-                uiSlice.update { it.copy(runtimeNotice = "Unable to launch ${action.targetApp}.") }
-            }
+            uiSlice.update { it.copy(runtimeNotice = resolution.notice) }
         }
     }
 
@@ -693,7 +754,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun speakLastAssistantMessage() {
         val lastReply = uiState.value.activeMessages.lastOrNull { it.role == "ASSISTANT" }?.content
             ?: uiState.value.voiceState.lastTranscript
-        voiceController.speakOffline(lastReply)
+        if (lastReply.isNotBlank()) {
+            voiceController.speakOffline(lastReply)
+        }
     }
 
     fun stopSpeaking() {
@@ -753,5 +816,4 @@ private data class SystemStateBundle(
     val capture: ScreenCaptureContext,
     val captureActive: Boolean,
     val voice: VoiceAssistantState,
-    val accessibilityConnected: Boolean,
 )

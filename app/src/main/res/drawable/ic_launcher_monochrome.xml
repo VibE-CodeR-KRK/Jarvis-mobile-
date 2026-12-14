@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- AI core suspended above the palm (strictly alpha-only inside 66dp safe zone) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,30C49.58,30 46,33.58 46,38C46,42.42 49.58,46 54,46C58.42,46 62,42.42 62,38C62,33.58 58.42,30 54,30Z" />
+    <!-- Minimal cupped palm silhouette cradling the core -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M36,48C33.79,48 32,49.79 32,52V56C32,68.15 41.85,78 54,78C66.15,78 76,68.15 76,56V52C76,49.79 74.21,48 72,48C69.79,48 68,49.79 68,52V55.5C68,63.51 61.73,70 54,70C46.27,70 40,63.51 40,55.5V52C40,49.79 38.21,48 36,48Z" />
+    <!-- Subtle inner palm pulse bar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,51C50.69,51 48,53.69 48,57V60C48,62.21 50.69,64 54,64C57.31,64 60,62.21 60,60V57C60,53.69 57.31,51 54,51Z" />
+</vector>

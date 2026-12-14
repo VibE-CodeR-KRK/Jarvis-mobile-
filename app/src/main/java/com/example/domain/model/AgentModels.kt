@@ -83,6 +83,7 @@ data class VoiceAssistantState(
     val wakeWordEnabled: Boolean = false,
     val selectedSttEngine: OfflineSpeechEngine = OfflineSpeechEngine.ANDROID_OFFLINE_STT,
     val ttsVoiceLabel: String = "Android Offline TTS",
-    val lastTranscript: String = "Tap Push-to-Talk to run on-device speech recognition.",
+    val statusMessage: String = "Tap Push-to-Talk to run on-device speech recognition.",
+    val lastTranscript: String = "",
     val waveformPhase: Float = 0f,
 )

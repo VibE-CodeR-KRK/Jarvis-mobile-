@@ -2,6 +2,7 @@ package com.example.data.download
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -48,9 +49,12 @@ class ResumableModelDownloader(
         requireGgufMagic: Boolean = true,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): DownloadOutcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val parsedUrl = url.trim().toHttpUrlOrNull()
+            ?: return@withContext DownloadOutcome.Failed("Malformed download URL.")
         val isAllowedLoopback = allowLoopbackHttpForTesting &&
-            (url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost"))
-        if (!url.startsWith("https://") && !isAllowedLoopback) {
+            parsedUrl.scheme == "http" &&
+            (parsedUrl.host == "127.0.0.1" || parsedUrl.host == "localhost")
+        if (parsedUrl.scheme != "https" && !isAllowedLoopback) {
             return@withContext DownloadOutcome.Failed("Blocked non-HTTPS download URL.")
         }
         val normalizedExpectedSha = expectedSha256.trim().lowercase()
@@ -62,7 +66,7 @@ class ResumableModelDownloader(
         destinationFile.parentFile?.mkdirs()
 
         val existingLength = if (partialFile.exists()) partialFile.length() else 0L
-        val requestBuilder = Request.Builder().url(url)
+        val requestBuilder = Request.Builder().url(parsedUrl)
         if (existingLength > 0L) {
             requestBuilder.header("Range", "bytes=$existingLength-")
         }

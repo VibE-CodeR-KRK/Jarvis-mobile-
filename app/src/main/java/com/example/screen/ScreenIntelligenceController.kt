@@ -54,20 +54,22 @@ class ScreenIntelligenceController(private val context: Context) {
 
         val summary = when {
             isLikelySecureBlank ->
-                "Captured frame ($width × $height) appears blank/black. The active window likely uses FLAG_SECURE (protected by Android/MIUI)."
+                "Captured frame ($width × $height) appears blank/black. The active window likely uses FLAG_SECURE (protected by Android/MIUI). Basic frame metadata only; visual AI analysis is not implemented in PALM V1. Foreground app package is not inspected, so this frame may show PALM or the consent dialog."
             else ->
-                "View-only capture ($width × $height) completed via MediaProjection. Volatile bitmap was disposed immediately; nothing was written to disk or uploaded."
+                "Single screen frame captured ($width × $height) via MediaProjection. Basic frame metadata only (resolution and FLAG_SECURE check); visual AI analysis is not implemented in PALM V1. Foreground app package is not inspected, so this frame may show PALM or the consent dialog. Volatile bitmap was disposed immediately; nothing was written to disk or uploaded."
         }
 
         val keyValues = buildList {
-            add("Mode" to "View-Only (No Device Control)")
+            add("Mode" to "View-Only (Metadata Only)")
             add("Frame Resolution" to "$width × $height")
             add("FLAG_SECURE Blank" to if (isLikelySecureBlank) "Yes (Protected)" else "No")
+            add("Visual AI Analysis" to "Not implemented in V1")
+            add("Window Note" to "May include PALM or consent dialog")
         }
 
         _captureContext.value = ScreenCaptureContext(
             id = "cap-${UUID.randomUUID().toString().take(8)}",
-            sourceApp = "Android Display Frame (View-Only)",
+            sourceApp = "Android Display Frame (Metadata Only)",
             resolution = "$width × $height",
             capturedAtLabel = "Captured $timeLabel",
             summary = summary,
@@ -75,6 +77,10 @@ class ScreenIntelligenceController(private val context: Context) {
             detectedUiElements = emptyList(),
             isExplicitVisibleSession = true,
         )
+        _isSessionActive.value = false
+    }
+
+    fun markSessionStopped() {
         _isSessionActive.value = false
     }
 

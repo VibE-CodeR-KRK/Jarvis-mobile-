@@ -213,7 +213,7 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "Sensitive UI steps stay paused until you explicitly authorize them.",
+                                text = "Pending audit entries stay paused until you review them. PALM V1 does not launch apps or control your device.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
@@ -280,7 +280,7 @@ fun HomeScreen(
                     CompactSubsystemRow(
                         icon = Icons.Outlined.ScreenshotMonitor,
                         title = "Screen View",
-                        meta = if (state.screenCapture.isExplicitVisibleSession) "Frame ready" else "View-only idle",
+                        meta = if (state.screenCapture.isExplicitVisibleSession) "Metadata ready" else "View-only idle",
                         onClick = onOpenAgent,
                         testTag = "home_screen_tile",
                     )

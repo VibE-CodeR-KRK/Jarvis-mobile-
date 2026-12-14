@@ -22,12 +22,16 @@ import androidx.core.app.NotificationCompat
 import com.example.JarvisApplication
 import com.example.R
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 class ScreenCaptureService : Service() {
 
+    private val sessionLock = Any()
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var captureThread: HandlerThread? = null
+    private var activeSessionCompleted: AtomicBoolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -38,7 +42,9 @@ class ScreenCaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_CAPTURE) {
+            completeActiveSession()
             cleanupProjection()
+            (application as JarvisApplication).screenController.markSessionStopped()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
@@ -70,9 +76,12 @@ class ScreenCaptureService : Service() {
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("PALM Screen View (Active)")
-            .setContentText("View-only single-frame capture requested by you")
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentText("User-consented single-frame metadata capture (view-only)")
+            .setSmallIcon(R.drawable.ic_notification_palm)
             .setOngoing(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(0, "Stop", stopPendingIntent)
             .build()
 
@@ -115,17 +124,14 @@ class ScreenCaptureService : Service() {
             stopSelf()
             return
         }
-        mediaProjection = projection
-
-        val metrics = resources.displayMetrics
-        val width = metrics.widthPixels.coerceAtLeast(720)
-        val height = metrics.heightPixels.coerceAtLeast(1280)
-        val density = metrics.densityDpi
-
         val thread = HandlerThread("jarvis-screen-capture").apply { start() }
-        captureThread = thread
+        val completed = AtomicBoolean(false)
+        synchronized(sessionLock) {
+            mediaProjection = projection
+            captureThread = thread
+            activeSessionCompleted = completed
+        }
         val handler = Handler(thread.looper)
-        val completed = java.util.concurrent.atomic.AtomicBoolean(false)
 
         val timeoutRunnable = Runnable {
             if (completed.compareAndSet(false, true)) {
@@ -153,9 +159,16 @@ class ScreenCaptureService : Service() {
             }
         }, handler)
 
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels.coerceAtLeast(720)
+        val height = metrics.heightPixels.coerceAtLeast(1280)
+        val density = metrics.densityDpi
+
         try {
             val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
-            imageReader = reader
+            synchronized(sessionLock) {
+                imageReader = reader
+            }
 
             reader.setOnImageAvailableListener({ r ->
                 if (!completed.compareAndSet(false, true)) return@setOnImageAvailableListener
@@ -200,7 +213,7 @@ class ScreenCaptureService : Service() {
                 }
             }, handler)
 
-            virtualDisplay = projection.createVirtualDisplay(
+            val createdDisplay = projection.createVirtualDisplay(
                 "jarvis_single_frame",
                 width,
                 height,
@@ -210,6 +223,9 @@ class ScreenCaptureService : Service() {
                 null,
                 handler,
             )
+            synchronized(sessionLock) {
+                virtualDisplay = createdDisplay
+            }
         } catch (t: Throwable) {
             if (completed.compareAndSet(false, true)) {
                 handler.removeCallbacks(timeoutRunnable)
@@ -220,6 +236,12 @@ class ScreenCaptureService : Service() {
             cleanupProjection()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        }
+    }
+
+    private fun completeActiveSession(): Boolean {
+        return synchronized(sessionLock) {
+            activeSessionCompleted?.compareAndSet(false, true) ?: false
         }
     }
 
@@ -243,14 +265,26 @@ class ScreenCaptureService : Service() {
     }
 
     private fun cleanupProjection() {
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { imageReader?.close() }
-        imageReader = null
-        runCatching { mediaProjection?.stop() }
-        mediaProjection = null
-        runCatching { captureThread?.quitSafely() }
-        captureThread = null
+        val displayToRelease: VirtualDisplay?
+        val readerToClose: ImageReader?
+        val projectionToStop: MediaProjection?
+        val threadToQuit: HandlerThread?
+        synchronized(sessionLock) {
+            displayToRelease = virtualDisplay
+            virtualDisplay = null
+            readerToClose = imageReader
+            imageReader = null
+            projectionToStop = mediaProjection
+            mediaProjection = null
+            threadToQuit = captureThread
+            captureThread = null
+            activeSessionCompleted = null
+        }
+        // Release outside sessionLock because MediaProjection.stop() may invoke Callback.onStop().
+        runCatching { displayToRelease?.release() }
+        runCatching { readerToClose?.close() }
+        runCatching { projectionToStop?.stop() }
+        runCatching { threadToQuit?.quitSafely() }
     }
 
     private fun ensureChannel() {
@@ -260,7 +294,7 @@ class ScreenCaptureService : Service() {
                 nm.createNotificationChannel(
                     NotificationChannel(
                         CHANNEL_ID,
-                        "Screen Intelligence Capture",
+                        "Screen Frame Capture",
                         NotificationManager.IMPORTANCE_LOW,
                     )
                 )

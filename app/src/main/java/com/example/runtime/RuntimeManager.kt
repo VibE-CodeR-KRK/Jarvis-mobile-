@@ -7,7 +7,9 @@ import com.example.domain.model.ScreenCaptureContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -16,18 +18,24 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 
 class RuntimeManager(
     private val llamaRuntime: LocalInferenceRuntime,
     private val telemetryProvider: SystemTelemetryReader,
     private val memoryPressureObserver: MemoryPressureObserver,
+    private val idleDelayMillis: (Int) -> Long = { minutes -> minutes * 60_000L },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lifecycleMutex = Mutex()
+    private val policyLock = Any()
 
     private val _activeModel = MutableStateFlow<LocalModelSpec?>(null)
     val activeModel: StateFlow<LocalModelSpec?> = _activeModel.asStateFlow()
@@ -40,8 +48,17 @@ class RuntimeManager(
 
     private var idleUnloadJob: Job? = null
     private var activeGenerationJob: Job? = null
+    private var activeGenerationId: Long = 0L
+    private var nextGenerationId: Long = 0L
     private var activeConfig: InferenceConfig = InferenceConfig()
+    private var pendingConfig: InferenceConfig? = null
     private var autoUnloadMinutes: Int = 10
+
+    private data class GenerationSession(
+        val id: Long,
+        val model: LocalModelSpec,
+        val config: InferenceConfig,
+    )
 
     init {
         scope.launch {
@@ -56,9 +73,18 @@ class RuntimeManager(
     fun isNativeLlamaAvailable(): Boolean = llamaRuntime.isRuntimeAvailable()
 
     fun updatePolicy(autoUnloadMinutes: Int, config: InferenceConfig) {
-        this.autoUnloadMinutes = autoUnloadMinutes
-        this.activeConfig = config
-        if (_activeModel.value != null) {
+        val shouldResetTimer = synchronized(policyLock) {
+            val timeoutChanged = this.autoUnloadMinutes != autoUnloadMinutes
+            this.autoUnloadMinutes = autoUnloadMinutes
+            if (_isGenerating.value || activeGenerationId != 0L) {
+                this.pendingConfig = config
+            } else {
+                this.activeConfig = config
+                this.pendingConfig = null
+            }
+            timeoutChanged && _activeModel.value != null && !_isGenerating.value && activeGenerationId == 0L
+        }
+        if (shouldResetTimer) {
             resetIdleTimer()
         }
     }
@@ -70,7 +96,22 @@ class RuntimeManager(
             )
         }
         return lifecycleMutex.withLock {
-            activeConfig = config
+            val jobToJoin = synchronized(policyLock) {
+                idleUnloadJob?.cancel()
+                idleUnloadJob = null
+                activeGenerationId = 0L
+                activeGenerationJob.also { activeGenerationJob = null }
+            }
+            cancelAndJoinIfExternal(jobToJoin)
+            if (_activeModel.value != null) {
+                llamaRuntime.unloadModel()
+                _activeModel.value = null
+            }
+            synchronized(policyLock) {
+                _isGenerating.value = false
+                activeConfig = config
+                pendingConfig = null
+            }
             val result = llamaRuntime.loadModel(model, config)
             if (result is ModelLoadResult.Loaded) {
                 _activeModel.value = model.copy(isLoaded = true)
@@ -84,54 +125,157 @@ class RuntimeManager(
         prompt: String,
         injectedMemories: List<MemoryFactEntity>,
         screenContext: ScreenCaptureContext?,
-    ): Flow<InferenceChunk> {
-        val model = _activeModel.value
-            ?: error("No GGUF model loaded in RAM.")
-        idleUnloadJob?.cancel()
-        _isGenerating.value = true
-        return llamaRuntime.streamCompletion(
-            prompt = prompt,
-            model = model,
-            config = activeConfig,
-            injectedMemories = injectedMemories,
-            screenContext = screenContext,
-        ).onCompletion {
-            _isGenerating.value = false
-            resetIdleTimer()
+    ): Flow<InferenceChunk> = flow {
+        val session = lifecycleMutex.withLock {
+            val model = _activeModel.value
+                ?: error("No GGUF model loaded in RAM.")
+            synchronized(policyLock) {
+                idleUnloadJob?.cancel()
+                idleUnloadJob = null
+                pendingConfig?.let {
+                    activeConfig = it
+                    pendingConfig = null
+                }
+                val genId = ++nextGenerationId
+                activeGenerationId = genId
+                _isGenerating.value = true
+                GenerationSession(id = genId, model = model, config = activeConfig)
+            }
+        }
+        try {
+            emitAll(
+                llamaRuntime.streamCompletion(
+                    prompt = prompt,
+                    model = session.model,
+                    config = session.config,
+                    injectedMemories = injectedMemories,
+                    screenContext = screenContext,
+                )
+            )
+        } finally {
+            withContext(NonCancellable) {
+                val shouldReset = synchronized(policyLock) {
+                    if (activeGenerationId == session.id) {
+                        activeGenerationId = 0L
+                        activeGenerationJob = null
+                        _isGenerating.value = false
+                        pendingConfig?.let {
+                            activeConfig = it
+                            pendingConfig = null
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldReset) {
+                    resetIdleTimer()
+                }
+            }
         }
     }
 
     fun registerGenerationJob(job: Job) {
-        activeGenerationJob = job
+        synchronized(policyLock) {
+            if (!job.isCompleted) {
+                activeGenerationJob = job
+            }
+        }
     }
 
-    suspend fun cancelGeneration() {
-        activeGenerationJob?.cancel()
-        _isGenerating.value = false
+    suspend fun cancelGeneration(expectedJob: Job? = null) {
+        val jobToJoin = synchronized(policyLock) {
+            if (expectedJob != null && activeGenerationJob != null && activeGenerationJob !== expectedJob) {
+                return
+            }
+            val target = expectedJob ?: activeGenerationJob
+            if (expectedJob == null || activeGenerationJob === expectedJob) {
+                activeGenerationJob = null
+                activeGenerationId = 0L
+            }
+            target
+        }
+        cancelAndJoinIfExternal(jobToJoin)
+        val shouldReset = synchronized(policyLock) {
+            if (activeGenerationId == 0L) {
+                _isGenerating.value = false
+                pendingConfig?.let {
+                    activeConfig = it
+                    pendingConfig = null
+                }
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldReset) {
+            resetIdleTimer()
+        }
     }
 
     suspend fun unloadActiveModel(reason: String = "Model unloaded and native memory reclaimed.") {
-        idleUnloadJob?.cancel()
-        activeGenerationJob?.cancel()
+        synchronized(policyLock) {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
+        }
+        unloadActiveModelLocked(reason, onlyIfIdle = false)
+    }
+
+    private suspend fun unloadActiveModelLocked(reason: String, onlyIfIdle: Boolean) {
         lifecycleMutex.withLock {
+            if (onlyIfIdle) {
+                val isBusy = synchronized(policyLock) {
+                    _isGenerating.value || activeGenerationId != 0L
+                }
+                if (!coroutineContext.isActive || isBusy) return
+            } else {
+                val jobToJoin = synchronized(policyLock) {
+                    idleUnloadJob?.cancel()
+                    idleUnloadJob = null
+                    activeGenerationId = 0L
+                    activeGenerationJob.also { activeGenerationJob = null }
+                }
+                cancelAndJoinIfExternal(jobToJoin)
+            }
             if (_activeModel.value != null) {
                 llamaRuntime.unloadModel()
                 _activeModel.value = null
-                _isGenerating.value = false
+                synchronized(policyLock) {
+                    _isGenerating.value = false
+                    idleUnloadJob?.cancel()
+                    idleUnloadJob = null
+                }
                 _runtimeNotices.tryEmit(reason)
             }
         }
     }
 
+    private suspend fun cancelAndJoinIfExternal(job: Job?) {
+        if (job != null && job !== coroutineContext[Job]) {
+            job.cancelAndJoin()
+        }
+    }
+
     private fun resetIdleTimer() {
-        idleUnloadJob?.cancel()
-        val minutes = autoUnloadMinutes
-        if (minutes <= 0 || _activeModel.value == null) return
-        idleUnloadJob = scope.launch {
-            delay(minutes * 60_000L)
-            if (!_isGenerating.value && _activeModel.value != null) {
-                val availMb = telemetryProvider.readCurrentAvailableRamMb()
-                unloadActiveModel("Auto-unloaded model after ${minutes}m idle (free RAM now ~${availMb} MB).")
+        synchronized(policyLock) {
+            idleUnloadJob?.cancel()
+            idleUnloadJob = null
+            val minutes = autoUnloadMinutes
+            if (minutes <= 0 || _activeModel.value == null || _isGenerating.value || activeGenerationId != 0L) {
+                return
+            }
+            idleUnloadJob = scope.launch {
+                delay(idleDelayMillis(minutes))
+                val stillIdle = synchronized(policyLock) {
+                    !_isGenerating.value && activeGenerationId == 0L
+                }
+                if (stillIdle && _activeModel.value != null) {
+                    val availMb = telemetryProvider.readCurrentAvailableRamMb()
+                    unloadActiveModelLocked(
+                        reason = "Auto-unloaded model after ${minutes}m idle (free RAM now ~${availMb} MB).",
+                        onlyIfIdle = true,
+                    )
+                }
             }
         }
     }

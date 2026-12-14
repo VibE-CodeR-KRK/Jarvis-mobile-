@@ -261,6 +261,27 @@ class ResumableModelDownloaderTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `rejects malformed urls cleanly inside downloader without throwing`() = runTest {
+        val tempDir = Files.createTempDirectory("dl-malformed-url").toFile()
+        try {
+            val downloader = ResumableModelDownloader()
+            val malformedUrls = listOf("https://[", "https://", "not a url", "ftp://example.com/a.gguf")
+            for (badUrl in malformedUrls) {
+                val outcome = downloader.downloadAndVerify(
+                    url = badUrl,
+                    partialFile = File(tempDir, "bad.part"),
+                    destinationFile = File(tempDir, "bad.gguf"),
+                    expectedSha256 = "a".repeat(64),
+                    onProgress = { _, _ -> },
+                )
+                assertTrue("Expected DownloadOutcome.Failed for '$badUrl'", outcome is DownloadOutcome.Failed)
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
 
 private class LocalRangeHttpServer(

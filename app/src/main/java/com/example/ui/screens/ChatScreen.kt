@@ -188,8 +188,8 @@ fun ChatScreen(
                 onClick = onToggleScreenContext,
                 label = {
                     Text(
-                        if (state.screenCapture.isExplicitVisibleSession) "Screen Frame Ready"
-                        else "Screen Frame (Empty)"
+                        if (state.screenCapture.isExplicitVisibleSession) "Screen Metadata Ready"
+                        else "Screen Metadata (Empty)"
                     )
                 },
                 leadingIcon = {

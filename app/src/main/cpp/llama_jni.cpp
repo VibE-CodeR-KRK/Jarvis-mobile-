@@ -4,9 +4,12 @@
 #include "ggml.h"
 
 #include <atomic>
+#include <cstdint>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #define LOG_TAG "JarvisLlamaJNI"
@@ -30,7 +33,20 @@ struct JarvisLlamaHandle {
     llama_sampler* sampler = nullptr;
     std::mutex exec_mutex;
     std::atomic<bool> cancel_requested{false};
+    std::atomic<bool> unloaded{false};
 };
+
+std::mutex g_handles_mutex;
+std::unordered_map<jlong, std::shared_ptr<JarvisLlamaHandle>> g_handles;
+std::atomic<jlong> g_next_handle_id{1};
+
+std::shared_ptr<JarvisLlamaHandle> lookup_handle(jlong handle_id) {
+    if (handle_id <= 0L) return nullptr;
+    std::lock_guard<std::mutex> lock(g_handles_mutex);
+    auto it = g_handles.find(handle_id);
+    if (it == g_handles.end()) return nullptr;
+    return it->second;
+}
 
 ggml_type parse_kv_type(const char* kv_str) {
     if (kv_str == nullptr) return GGML_TYPE_Q8_0;
@@ -89,6 +105,8 @@ Java_com_example_runtime_LlamaCppBridge_nativeLoadModel(
     cparams.n_threads_batch = safe_threads;
     cparams.type_k = parse_kv_type(kv_c);
     cparams.type_v = parse_kv_type(kv_c);
+    // llama.cpp b5400 refuses a quantized V cache unless flash attention is on.
+    cparams.flash_attn = ggml_is_quantized(cparams.type_v);
     if (kv_c != nullptr) env->ReleaseStringUTFChars(kv_quant, kv_c);
 
     llama_context* ctx = llama_init_from_model(model, cparams);
@@ -110,12 +128,17 @@ Java_com_example_runtime_LlamaCppBridge_nativeLoadModel(
     llama_sampler_chain_add(sampler, llama_sampler_init_top_p(0.9f, 1));
     llama_sampler_chain_add(sampler, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 
-    auto* handle = new JarvisLlamaHandle();
+    auto handle = std::make_shared<JarvisLlamaHandle>();
     handle->model = model;
     handle->ctx = ctx;
     handle->sampler = sampler;
+    const jlong handle_id = g_next_handle_id.fetch_add(1);
+    {
+        std::lock_guard<std::mutex> lock(g_handles_mutex);
+        g_handles[handle_id] = std::move(handle);
+    }
     LOGI("Loaded GGUF model: n_ctx=%u n_threads=%d", safe_ctx, safe_threads);
-    return reinterpret_cast<jlong>(handle);
+    return handle_id;
 }
 
 JNIEXPORT jint JNICALL
@@ -123,24 +146,39 @@ Java_com_example_runtime_LlamaCppBridge_nativeStartCompletion(
     JNIEnv* env,
     jobject /* thiz */,
     jlong handle_ptr,
-    jstring prompt_str,
+    jbyteArray prompt_bytes,
     jint max_tokens,
     jobject callback
 ) {
-    if (handle_ptr == 0L || prompt_str == nullptr || callback == nullptr) {
+    if (handle_ptr == 0L || prompt_bytes == nullptr || callback == nullptr) {
         return ERR_INVALID_HANDLE;
     }
-    auto* handle = reinterpret_cast<JarvisLlamaHandle*>(handle_ptr);
+    auto handle = lookup_handle(handle_ptr);
+    if (!handle) {
+        return ERR_INVALID_HANDLE;
+    }
     std::lock_guard<std::mutex> lock(handle->exec_mutex);
-    if (handle->model == nullptr || handle->ctx == nullptr || handle->sampler == nullptr) {
+    if (handle->unloaded.load() || handle->model == nullptr || handle->ctx == nullptr || handle->sampler == nullptr) {
         return ERR_INVALID_HANDLE;
     }
-    handle->cancel_requested.store(false);
+    // Preserve any cancellation requested before this queued task started executing.
+    if (handle->cancel_requested.exchange(false)) {
+        return ERR_CANCELLED;
+    }
 
-    const char* prompt_c = env->GetStringUTFChars(prompt_str, nullptr);
-    if (prompt_c == nullptr) return ERR_TOKENIZE_FAILED;
-    const std::string prompt(prompt_c);
-    env->ReleaseStringUTFChars(prompt_str, prompt_c);
+    const jsize prompt_len = env->GetArrayLength(prompt_bytes);
+    if (prompt_len <= 0) return ERR_TOKENIZE_FAILED;
+    std::string prompt(static_cast<size_t>(prompt_len), '\0');
+    env->GetByteArrayRegion(
+        prompt_bytes,
+        0,
+        prompt_len,
+        reinterpret_cast<jbyte*>(&prompt[0])
+    );
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return ERR_TOKENIZE_FAILED;
+    }
 
     const llama_vocab* vocab = llama_model_get_vocab(handle->model);
     if (vocab == nullptr) return ERR_TOKENIZE_FAILED;
@@ -187,16 +225,30 @@ Java_com_example_runtime_LlamaCppBridge_nativeStartCompletion(
     env->DeleteLocalRef(cb_cls);
     if (on_token_mid == nullptr) return ERR_INVALID_HANDLE;
 
-    llama_batch batch = llama_batch_get_one(tokens.data(), static_cast<int32_t>(tokens.size()));
-    if (llama_decode(handle->ctx, batch) != 0) {
-        return ERR_DECODE_FAILED;
+    // Decode the prompt in chunks: llama_decode asserts n_tokens <= n_batch.
+    const int32_t n_batch = static_cast<int32_t>(llama_n_batch(handle->ctx));
+    for (int32_t offset = 0; offset < n_prompt; offset += n_batch) {
+        if (handle->unloaded.load()) {
+            return ERR_INVALID_HANDLE;
+        }
+        if (handle->cancel_requested.exchange(false)) {
+            return ERR_CANCELLED;
+        }
+        const int32_t chunk = (n_prompt - offset) < n_batch ? (n_prompt - offset) : n_batch;
+        llama_batch batch = llama_batch_get_one(tokens.data() + offset, chunk);
+        if (llama_decode(handle->ctx, batch) != 0) {
+            return ERR_DECODE_FAILED;
+        }
     }
 
     bool first_token = true;
     int generated = 0;
     const int32_t max_new = max_tokens > 0 ? max_tokens : 256;
     while (generated < max_new && (n_prompt + generated) < ctx_capacity) {
-        if (handle->cancel_requested.load()) {
+        if (handle->unloaded.load()) {
+            return ERR_INVALID_HANDLE;
+        }
+        if (handle->cancel_requested.exchange(false)) {
             return ERR_CANCELLED;
         }
 
@@ -247,8 +299,8 @@ Java_com_example_runtime_LlamaCppBridge_nativeRequestCancel(
     jobject /* thiz */,
     jlong handle_ptr
 ) {
-    if (handle_ptr == 0L) return;
-    auto* handle = reinterpret_cast<JarvisLlamaHandle*>(handle_ptr);
+    auto handle = lookup_handle(handle_ptr);
+    if (!handle) return;
     handle->cancel_requested.store(true);
 }
 
@@ -258,19 +310,23 @@ Java_com_example_runtime_LlamaCppBridge_nativeUnloadModel(
     jobject /* thiz */,
     jlong handle_ptr
 ) {
-    if (handle_ptr == 0L) return;
-    auto* handle = reinterpret_cast<JarvisLlamaHandle*>(handle_ptr);
-    handle->cancel_requested.store(true);
+    std::shared_ptr<JarvisLlamaHandle> handle;
     {
-        std::lock_guard<std::mutex> lock(handle->exec_mutex);
-        if (handle->sampler) llama_sampler_free(handle->sampler);
-        if (handle->ctx) llama_free(handle->ctx);
-        if (handle->model) llama_model_free(handle->model);
-        handle->sampler = nullptr;
-        handle->ctx = nullptr;
-        handle->model = nullptr;
+        std::lock_guard<std::mutex> lock(g_handles_mutex);
+        auto it = g_handles.find(handle_ptr);
+        if (it == g_handles.end()) return;
+        handle = std::move(it->second);
+        g_handles.erase(it);
+        handle->unloaded.store(true);
+        handle->cancel_requested.store(true);
     }
-    delete handle;
+    std::lock_guard<std::mutex> exec_lock(handle->exec_mutex);
+    if (handle->sampler) llama_sampler_free(handle->sampler);
+    if (handle->ctx) llama_free(handle->ctx);
+    if (handle->model) llama_model_free(handle->model);
+    handle->sampler = nullptr;
+    handle->ctx = nullptr;
+    handle->model = nullptr;
 }
 
 JNIEXPORT jstring JNICALL
@@ -279,10 +335,10 @@ Java_com_example_runtime_LlamaCppBridge_nativeReadChatTemplate(
     jobject /* thiz */,
     jlong handle_ptr
 ) {
-    if (handle_ptr == 0L) return nullptr;
-    auto* handle = reinterpret_cast<JarvisLlamaHandle*>(handle_ptr);
+    auto handle = lookup_handle(handle_ptr);
+    if (!handle) return nullptr;
     std::lock_guard<std::mutex> lock(handle->exec_mutex);
-    if (handle->model == nullptr) return nullptr;
+    if (handle->unloaded.load() || handle->model == nullptr) return nullptr;
     const char* tmpl = llama_model_chat_template(handle->model, nullptr);
     return tmpl ? env->NewStringUTF(tmpl) : nullptr;
 }

@@ -14,6 +14,7 @@ import com.example.domain.model.AgentStep
 import com.example.domain.model.AgentStepStatus
 import com.example.domain.model.SensitivityLevel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
@@ -87,7 +88,9 @@ class MemoryRepository(
 
     suspend fun ensureSeeded() {
         val now = System.currentTimeMillis()
-        if (memoryFactDao.countMemories() == 0) {
+        val existingPrefs = preferencesMap.first()
+        val starterMemoriesSeeded = existingPrefs[PREF_SEEDED_STARTER_MEMORIES] == "true" || existingPrefs.isNotEmpty()
+        if (!starterMemoriesSeeded && memoryFactDao.countMemories() == 0) {
             memoryFactDao.insertAll(
                 listOf(
                     MemoryFactEntity(
@@ -112,7 +115,7 @@ class MemoryRepository(
             )
         }
 
-        if (preferenceDao.countPreferences() == 0) {
+        if (existingPrefs.isEmpty()) {
             preferenceDao.upsertAll(
                 listOf(
                     PreferenceEntity(PREF_OFFLINE_ONLY, "true"),
@@ -122,8 +125,11 @@ class MemoryRepository(
                     PreferenceEntity(PREF_DARK_THEME, "true"),
                     PreferenceEntity(PREF_KV_QUANT, "Q8_0"),
                     PreferenceEntity(PREF_MAX_MODEL_RAM_MB, "3800"),
+                    PreferenceEntity(PREF_SEEDED_STARTER_MEMORIES, "true"),
                 )
             )
+        } else if (existingPrefs[PREF_SEEDED_STARTER_MEMORIES] != "true") {
+            preferenceDao.upsertPreference(PreferenceEntity(PREF_SEEDED_STARTER_MEMORIES, "true"))
         }
     }
 
@@ -239,6 +245,7 @@ class MemoryRepository(
         const val PREF_DARK_THEME = "dark_theme"
         const val PREF_KV_QUANT = "kv_quant"
         const val PREF_MAX_MODEL_RAM_MB = "max_model_ram_mb"
+        const val PREF_SEEDED_STARTER_MEMORIES = "seeded_starter_memories"
 
         fun formatRelativeTimestamp(createdAt: Long): String {
             return runCatching {

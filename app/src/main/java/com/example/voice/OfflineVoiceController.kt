@@ -56,7 +56,7 @@ class OfflineVoiceController(private val context: Context) {
             }
             current.copy(
                 selectedSttEngine = OfflineSpeechEngine.ANDROID_OFFLINE_STT,
-                lastTranscript = if (current.isListening) current.lastTranscript else note,
+                statusMessage = if (current.isListening) current.statusMessage else note,
             )
         }
     }
@@ -78,14 +78,14 @@ class OfflineVoiceController(private val context: Context) {
 
     fun startListening() {
         if (!hasRecordAudioPermission()) {
-            _state.update { it.copy(lastTranscript = "Microphone permission is required for Push-to-Talk.") }
+            _state.update { it.copy(statusMessage = "Microphone permission is required for Push-to-Talk.") }
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
             _state.update {
                 it.copy(
                     isListening = false,
-                    lastTranscript = "On-device SpeechRecognizer is not available on this device/ROM. Cloud fallback is disabled.",
+                    statusMessage = "On-device SpeechRecognizer is not available on this device/ROM. Cloud fallback is disabled.",
                 )
             }
             return
@@ -97,7 +97,13 @@ class OfflineVoiceController(private val context: Context) {
 
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                _state.update { it.copy(isListening = true, lastTranscript = "Listening locally (on-device STT)...") }
+                _state.update {
+                    it.copy(
+                        isListening = true,
+                        statusMessage = "Listening locally (on-device STT)...",
+                        lastTranscript = "",
+                    )
+                }
             }
 
             override fun onBeginningOfSpeech() {}
@@ -118,19 +124,20 @@ class OfflineVoiceController(private val context: Context) {
                     it.copy(
                         isListening = false,
                         waveformPhase = 0f,
-                        lastTranscript = "On-device STT error code $error (offline-only, no cloud fallback).",
+                        statusMessage = "On-device STT error code $error (offline-only, no cloud fallback).",
                     )
                 }
             }
 
             override fun onResults(results: Bundle?) {
                 val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                val text = matches?.firstOrNull().orEmpty()
+                val text = matches?.firstOrNull().orEmpty().trim()
                 _state.update {
                     it.copy(
                         isListening = false,
                         waveformPhase = 0f,
-                        lastTranscript = text.ifBlank { "No speech detected." },
+                        statusMessage = if (text.isNotEmpty()) "Speech captured locally." else "No speech detected.",
+                        lastTranscript = text,
                     )
                 }
             }

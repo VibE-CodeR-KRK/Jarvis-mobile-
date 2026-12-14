@@ -127,6 +127,10 @@ class JarvisArchitectureTest {
         assertTrue(repo.memoryFacts.first().isEmpty())
         assertTrue(repo.conversations.first().isEmpty())
         assertTrue(repo.agentAudits.first().isEmpty())
+
+        // L6: re-running ensureSeeded() after a user wipe must not restore starter memories
+        repo.ensureSeeded()
+        assertTrue(repo.memoryFacts.first().isEmpty())
     }
 
     @Test

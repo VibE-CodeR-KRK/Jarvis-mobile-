@@ -48,6 +48,7 @@ import com.example.ui.components.TelemetryPill
 import com.example.ui.theme.AlertRed
 import com.example.ui.theme.CautionAmber
 import com.example.ui.theme.NominalGreen
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
 fun ModelManagerScreen(
@@ -63,6 +64,7 @@ fun ModelManagerScreen(
     modifier: Modifier = Modifier,
 ) {
     var downloadDialogTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
+    var deleteDialogTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
     var showCustomDownloadDialog by remember { mutableStateOf(false) }
 
     val openGgufLauncher = rememberLauncherForActivityResult(
@@ -82,6 +84,43 @@ fun ModelManagerScreen(
             onConfirm = { url, sha, bytes ->
                 onStartVerifiedDownload(target.id, url, sha, bytes)
                 downloadDialogTarget = null
+            },
+        )
+    }
+
+    deleteDialogTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteDialogTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Delete ${target.displayName}?") },
+            text = {
+                Text(
+                    text = "Removes downloaded or partial model files for ${target.displayName} from app-private storage.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteModel(target.id)
+                        deleteDialogTarget = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag("models_confirm_delete_button"),
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteDialogTarget = null },
+                    modifier = Modifier.testTag("models_cancel_delete_button"),
+                ) {
+                    Text("Cancel")
+                }
             },
         )
     }
@@ -189,7 +228,7 @@ fun ModelManagerScreen(
                 maxModelRamMb = state.maxModelRamMb,
                 onOpenDownloadConfig = { downloadDialogTarget = model },
                 onCancelDownload = { onCancelDownload(model.id) },
-                onDeleteModel = { onDeleteModel(model.id) },
+                onDeleteModel = { deleteDialogTarget = model },
                 onLoad = { onLoadModel(model.id) },
                 onUnload = onUnloadModel,
             )
@@ -405,6 +444,18 @@ private fun ModelCatalogCard(
                             else "Download Verified GGUF"
                         )
                     }
+                    if (model.id.startsWith("custom-") ||
+                        model.id.startsWith("local-") ||
+                        model.downloadState == ModelDownloadState.CANCELLED ||
+                        model.downloadState == ModelDownloadState.FAILED
+                    ) {
+                        OutlinedButton(
+                            onClick = onDeleteModel,
+                            modifier = Modifier.testTag("delete_${model.id}"),
+                        ) {
+                            Text("Delete")
+                        }
+                    }
                 }
             }
         }
@@ -457,7 +508,8 @@ private fun VerifiedDownloadDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(url, sha256, bytesText.toLongOrNull() ?: 0L) },
-                enabled = url.startsWith("https://") && sha256.trim().length == 64,
+                enabled = url.trim().toHttpUrlOrNull()?.isHttps == true &&
+                    sha256.trim().let { s -> s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } },
             ) {
                 Text("Start Download")
             }
@@ -522,7 +574,9 @@ private fun CustomGgufDownloadDialog(
                         0L,
                     )
                 },
-                enabled = name.isNotBlank() && url.startsWith("https://") && sha256.trim().length == 64,
+                enabled = name.isNotBlank() &&
+                    url.trim().toHttpUrlOrNull()?.isHttps == true &&
+                    sha256.trim().let { s -> s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } },
             ) {
                 Text("Download")
             }

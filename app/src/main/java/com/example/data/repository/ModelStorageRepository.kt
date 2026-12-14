@@ -20,15 +20,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+
+import android.app.ForegroundServiceStartNotAllowedException
+import android.os.Build
 
 sealed interface DownloadPreflightResult {
     data object Ready : DownloadPreflightResult
     data class BlockedOfflineMode(val reason: String) : DownloadPreflightResult
     data class InsufficientStorage(val requiredBytes: Long, val availableBytes: Long) : DownloadPreflightResult
     data class InvalidMetadata(val reason: String) : DownloadPreflightResult
+    data class ServiceStartFailed(val reason: String) : DownloadPreflightResult
 }
 
 class ModelStorageRepository(
@@ -46,6 +51,10 @@ class ModelStorageRepository(
     }
 
     suspend fun ensureCatalogSeededAndReconciled() = withContext(Dispatchers.IO) {
+        modelsDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".import.part", ignoreCase = true) }
+            ?.forEach { runCatching { it.delete() } }
+
         if (installedModelDao.count() == 0) {
             val now = System.currentTimeMillis()
             installedModelDao.upsertAll(
@@ -110,6 +119,8 @@ class ModelStorageRepository(
             expectedBytes = expectedBytes.coerceAtLeast(0L),
             updatedAt = System.currentTimeMillis(),
         )
+        val preflight = checkPreflight(updated.toDomain(), offlineOnly)
+        if (preflight != DownloadPreflightResult.Ready) return preflight
         installedModelDao.upsert(updated)
         return startDownload(updated.toDomain(), offlineOnly)
     }
@@ -148,6 +159,8 @@ class ModelStorageRepository(
             notes = "User-configured GGUF model stored in app-private storage.",
             updatedAt = System.currentTimeMillis(),
         )
+        val preflight = checkPreflight(entity.toDomain(), offlineOnly)
+        if (preflight != DownloadPreflightResult.Ready) return preflight
         installedModelDao.upsert(entity)
         return startDownload(entity.toDomain(), offlineOnly)
     }
@@ -158,16 +171,40 @@ class ModelStorageRepository(
 
         val safeId = sanitizeModelId(spec.id)
         val partialFile = confinedModelFile("$safeId.part")
+        val existingPartialBytes = if (partialFile.exists()) partialFile.length() else 0L
         installedModelDao.updateDownloadProgress(
             id = spec.id,
-            downloadedBytes = if (partialFile.exists()) partialFile.length() else 0L,
+            downloadedBytes = existingPartialBytes,
             expectedBytes = spec.expectedBytes,
             state = ModelDownloadState.QUEUED.name,
             partialPath = partialFile.absolutePath,
             errorMessage = null,
             updatedAt = System.currentTimeMillis(),
         )
-        ContextCompat.startForegroundService(context, ModelDownloadService.startIntent(context, spec.id))
+        val failureReason: String? = try {
+            ContextCompat.startForegroundService(context, ModelDownloadService.startIntent(context, spec.id))
+            null
+        } catch (e: Exception) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException) {
+                "Android blocked starting the foreground download service from the background. Keep PALM open and retry."
+            } else if (e is IllegalStateException) {
+                e.message ?: "Unable to start download foreground service in the current app state."
+            } else {
+                throw e
+            }
+        }
+        if (failureReason != null) {
+            installedModelDao.updateDownloadProgress(
+                id = spec.id,
+                downloadedBytes = existingPartialBytes,
+                expectedBytes = spec.expectedBytes,
+                state = ModelDownloadState.FAILED.name,
+                partialPath = if (partialFile.exists()) partialFile.absolutePath else null,
+                errorMessage = failureReason,
+                updatedAt = System.currentTimeMillis(),
+            )
+            return DownloadPreflightResult.ServiceStartFailed(failureReason)
+        }
         return DownloadPreflightResult.Ready
     }
 
@@ -177,7 +214,7 @@ class ModelStorageRepository(
                 "Offline-Only Mode is enforced. Disable Offline-Only in Settings or import a local GGUF file."
             )
         }
-        if (!spec.downloadUrl.startsWith("https://")) {
+        if (spec.downloadUrl.trim().toHttpUrlOrNull()?.isHttps != true) {
             return DownloadPreflightResult.InvalidMetadata(
                 "A verified HTTPS download URL is required (no hardcoded unverified mirror URLs)."
             )
@@ -207,7 +244,19 @@ class ModelStorageRepository(
         val entity = installedModelDao.getById(modelId) ?: return@withContext
         val safeId = sanitizeModelId(entity.id)
         val partialFile = confinedModelFile("$safeId.part")
-        val destFile = confinedModelFile("$safeId${ModelFormat.valueOf(entity.format).extension}")
+        val format = runCatching { ModelFormat.valueOf(entity.format) }.getOrElse { err ->
+            installedModelDao.updateDownloadProgress(
+                id = entity.id,
+                downloadedBytes = if (partialFile.exists()) partialFile.length() else 0L,
+                expectedBytes = entity.expectedBytes,
+                state = ModelDownloadState.FAILED.name,
+                partialPath = if (partialFile.exists()) partialFile.absolutePath else null,
+                errorMessage = "Unsupported or corrupted model format '${entity.format}': ${err.message ?: "invalid format"}",
+                updatedAt = System.currentTimeMillis(),
+            )
+            return@withContext
+        }
+        val destFile = confinedModelFile("$safeId${format.extension}")
 
         installedModelDao.updateDownloadProgress(
             id = entity.id,
@@ -270,6 +319,16 @@ class ModelStorageRepository(
             }
         } catch (_: kotlinx.coroutines.CancellationException) {
             markCancelled(entity.id)
+        } catch (e: Exception) {
+            installedModelDao.updateDownloadProgress(
+                id = entity.id,
+                downloadedBytes = if (partialFile.exists()) partialFile.length() else 0L,
+                expectedBytes = entity.expectedBytes,
+                state = ModelDownloadState.FAILED.name,
+                partialPath = if (partialFile.exists()) partialFile.absolutePath else null,
+                errorMessage = e.message ?: "Download failed.",
+                updatedAt = System.currentTimeMillis(),
+            )
         }
     }
 

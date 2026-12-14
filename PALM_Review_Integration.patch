@@ -1,0 +1,995 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -11,13 +11,7 @@
+     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+ 
+-    <!-- Package visibility for user-authorized app launch intents (targetSdk 36 compliance without QUERY_ALL_PACKAGES) -->
+-    <queries>
+-        <intent>
+-            <action android:name="android.intent.action.MAIN" />
+-            <category android:name="android.intent.category.LAUNCHER" />
+-        </intent>
+-    </queries>
++    <!-- Package visibility queries removed in PALM V1: no installed-app enumeration or app launching. -->
+ 
+     <application
+         android:name=".JarvisApplication"
+diff --git a/app/src/main/java/com/example/agent/AgentExecutionController.kt b/app/src/main/java/com/example/agent/AgentExecutionController.kt
+--- a/app/src/main/java/com/example/agent/AgentExecutionController.kt
++++ b/app/src/main/java/com/example/agent/AgentExecutionController.kt
+@@ -1,87 +1,48 @@
+ package com.example.agent
+ 
+ import android.content.Context
+-import android.content.Intent
+-import android.content.pm.PackageManager
+-import android.provider.Settings
+ import com.example.domain.model.AgentActionLog
+-import com.example.domain.model.AgentStep
+ import com.example.domain.model.AgentStepStatus
+ import com.example.domain.model.SensitivityLevel
+-import java.util.UUID
+ 
+-data class LaunchableAppEntry(
+-    val label: String,
+-    val packageName: String,
+-)
++/**
++ * Policy gate for persisted audit actions in PALM V1.
++ *
++ * Installed-app enumeration, app launching, Accessibility UI reading, and automated
++ * device control are intentionally excluded from PALM V1.
++ */
++class AgentExecutionController(@Suppress("UNUSED_PARAMETER") private val context: Context) {
+ 
+-class AgentExecutionController(private val context: Context) {
++    data class ApprovalResolution(
++        val status: AgentStepStatus,
++        val notice: String,
++    )
+ 
+-    fun isAccessibilityServiceEnabled(): Boolean = false
++    fun resolveApproval(action: AgentActionLog): ApprovalResolution {
++        return resolveApprovalDecision(action.sensitivity, action.targetApp)
++    }
+ 
+-    fun openAccessibilitySettingsIntent(): Intent {
+-        return Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
++    companion object {
++        const val APP_LAUNCH_BLOCKED_NOTICE =
++            "Automated app launching and device control are disabled in PALM V1. No app was launched."
++        const val APPROVAL_RECORDED_NOTICE =
++            "Decision recorded in the local audit log. PALM V1 does not launch apps or control your device."
++
++        fun resolveApprovalDecision(
++            sensitivity: SensitivityLevel,
++            targetApp: String,
++        ): ApprovalResolution {
++            return if (sensitivity == SensitivityLevel.SENSITIVE_ACTION || targetApp.contains(".")) {
++                ApprovalResolution(
++                    status = AgentStepStatus.DENIED,
++                    notice = APP_LAUNCH_BLOCKED_NOTICE,
++                )
++            } else {
++                ApprovalResolution(
++                    status = AgentStepStatus.COMPLETED,
++                    notice = APPROVAL_RECORDED_NOTICE,
++                )
++            }
+         }
+     }
+-
+-    fun queryLaunchableApps(limit: Int = 12): List<LaunchableAppEntry> {
+-        val intent = Intent(Intent.ACTION_MAIN).apply {
+-            addCategory(Intent.CATEGORY_LAUNCHER)
+-        }
+-        val pm = context.packageManager
+-        val resolved = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+-        return resolved
+-            .asSequence()
+-            .filter { it.activityInfo.packageName != context.packageName }
+-            .map {
+-                LaunchableAppEntry(
+-                    label = it.loadLabel(pm).toString(),
+-                    packageName = it.activityInfo.packageName,
+-                )
+-            }
+-            .distinctBy { it.packageName }
+-            .sortedBy { it.label.lowercase() }
+-            .take(limit)
+-            .toList()
+-    }
+-
+-    fun executeReadVisibleUiTree(): AgentActionLog {
+-        return AgentActionLog(
+-            id = "act-${UUID.randomUUID().toString().take(8)}",
+-            title = "Accessibility Inspection Disabled",
+-            targetApp = "PALM V1 Policy",
+-            description = "Accessibility UI reading and device control are intentionally removed from PALM V1. Use view-only MediaProjection screen capture instead.",
+-            steps = listOf(
+-                AgentStep("V1 Privacy Scope", "No BIND_ACCESSIBILITY_SERVICE requested", true),
+-            ),
+-            status = AgentStepStatus.DENIED,
+-            sensitivity = SensitivityLevel.READ_ONLY,
+-            timestampLabel = "Just now",
+-        )
+-    }
+-
+-    fun buildSensitiveLaunchProposal(targetApp: LaunchableAppEntry): AgentActionLog {
+-        return AgentActionLog(
+-            id = "act-${UUID.randomUUID().toString().take(8)}",
+-            title = "Launch ${targetApp.label}",
+-            targetApp = targetApp.packageName,
+-            description = "User-directed app launch via Android PackageManager Intent. Requires confirmation when confirmation gate is enabled.",
+-            steps = listOf(
+-                AgentStep("Resolve launcher Intent", targetApp.packageName, true),
+-                AgentStep("Start target Activity", "Awaiting confirmation", false),
+-            ),
+-            status = AgentStepStatus.AWAITING_CONFIRMATION,
+-            sensitivity = SensitivityLevel.SENSITIVE_ACTION,
+-            timestampLabel = "Pending",
+-            confirmationPrompt = "Allow PALM to open ${targetApp.label} (${targetApp.packageName})?",
+-        )
+-    }
+-
+-    fun launchApprovedPackage(packageName: String): Boolean {
+-        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+-        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+-        context.startActivity(launchIntent)
+-        return true
+-    }
+ }
+diff --git a/app/src/main/java/com/example/agent/JarvisAccessibilityService.kt b/app/src/main/java/com/example/agent/JarvisAccessibilityService.kt
+--- a/app/src/main/java/com/example/agent/JarvisAccessibilityService.kt
++++ b/app/src/main/java/com/example/agent/JarvisAccessibilityService.kt
+@@ -1,70 +1,27 @@
+ package com.example.agent
+ 
+-import android.accessibilityservice.AccessibilityService
+-import android.view.accessibility.AccessibilityEvent
+-import com.example.domain.model.ScreenUiElement
+-import kotlinx.coroutines.flow.MutableStateFlow
+-import kotlinx.coroutines.flow.StateFlow
+-import kotlinx.coroutines.flow.asStateFlow
++/**
++ * Package protection registry retained for security policy checks and tests.
++ *
++ * The Android AccessibilityService implementation, UI-tree scraping, and gesture
++ * automation were removed in PALM V1; this object holds no service bindings or
++ * live device-control hooks.
++ */
++object JarvisAccessibilityService {
+ 
+-data class LiveUiSnapshot(
+-    val packageName: String,
+-    val nodes: List<ScreenUiElement>,
+-)
++    private val PROTECTED_PACKAGES = setOf(
++        "com.android.systemui",
++        "com.android.permissioncontroller",
++        "com.google.android.permissioncontroller",
++        "com.android.packageinstaller",
++        "com.google.android.packageinstaller",
++        "com.miui.securitycenter",
++        "com.miui.packageinstaller",
++        "com.miui.guardprovider",
++        "com.lbe.security.miui",
++        "com.xiaomi.account",
++        "com.google.android.gms",
++    )
+ 
+-class JarvisAccessibilityService : AccessibilityService() {
+-
+-    override fun onServiceConnected() {
+-        super.onServiceConnected()
+-        instance = this
+-        _isConnected.value = true
+-    }
+-
+-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+-        // Passive inspection only on explicit user request; no hidden continuous logging.
+-    }
+-
+-    override fun onInterrupt() {}
+-
+-    override fun onUnbind(intent: android.content.Intent?): Boolean {
+-        _isConnected.value = false
+-        instance = null
+-        return super.onUnbind(intent)
+-    }
+-
+-    override fun onDestroy() {
+-        _isConnected.value = false
+-        instance = null
+-        super.onDestroy()
+-    }
+-
+-    companion object {
+-        private val PROTECTED_PACKAGES = setOf(
+-            "com.android.systemui",
+-            "com.android.permissioncontroller",
+-            "com.google.android.permissioncontroller",
+-            "com.android.packageinstaller",
+-            "com.google.android.packageinstaller",
+-            "com.miui.securitycenter",
+-            "com.miui.packageinstaller",
+-            "com.miui.guardprovider",
+-            "com.lbe.security.miui",
+-            "com.xiaomi.account",
+-            "com.google.android.gms",
+-        )
+-
+-        @Volatile
+-        private var instance: JarvisAccessibilityService? = null
+-
+-        private val _isConnected = MutableStateFlow(false)
+-        val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+-
+-        fun isProtectedPackage(packageName: String): Boolean = packageName in PROTECTED_PACKAGES
+-
+-        /**
+-         * Disabled in PALM V1: view-only MediaProjection screen understanding replaces
+-         * Accessibility-based UI inspection and automated actions.
+-         */
+-        fun captureVisibleSnapshot(): LiveUiSnapshot? = null
+-    }
++    fun isProtectedPackage(packageName: String): Boolean = packageName in PROTECTED_PACKAGES
+ }
+diff --git a/app/src/main/java/com/example/data/download/ModelDownloadService.kt b/app/src/main/java/com/example/data/download/ModelDownloadService.kt
+--- a/app/src/main/java/com/example/data/download/ModelDownloadService.kt
++++ b/app/src/main/java/com/example/data/download/ModelDownloadService.kt
+@@ -1,15 +1,19 @@
+ package com.example.data.download
+ 
++import android.Manifest
+ import android.app.NotificationChannel
+ import android.app.NotificationManager
+ import android.app.PendingIntent
+ import android.app.Service
+ import android.content.Context
+ import android.content.Intent
++import android.content.pm.PackageManager
+ import android.content.pm.ServiceInfo
+ import android.os.Build
+ import android.os.IBinder
+ import androidx.core.app.NotificationCompat
++import androidx.core.app.NotificationManagerCompat
++import androidx.core.content.ContextCompat
+ import com.example.JarvisApplication
+ import com.example.R
+ import kotlinx.coroutines.CoroutineScope
+@@ -98,7 +102,17 @@
+         }
+     }
+ 
++    private fun canPostNotifications(): Boolean {
++        val osAllowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
++            ContextCompat.checkSelfPermission(
++                this,
++                Manifest.permission.POST_NOTIFICATIONS,
++            ) == PackageManager.PERMISSION_GRANTED
++        return osAllowed && NotificationManagerCompat.from(this).areNotificationsEnabled()
++    }
++
+     private fun updateNotification(text: String, progressPct: Int, modelId: String) {
++        if (!canPostNotifications()) return
+         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+         runCatching {
+             nm.notify(NOTIFICATION_ID, buildNotification(text, progressPct, modelId))
+@@ -109,9 +123,11 @@
+         NotificationCompat.Builder(this, CHANNEL_ID)
+             .setContentTitle("PALM Model Download")
+             .setContentText(text)
+-            .setSmallIcon(R.mipmap.ic_launcher)
++            .setSmallIcon(R.drawable.ic_notification_palm)
+             .setOngoing(true)
+             .setOnlyAlertOnce(true)
++            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
++            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+             .setProgress(100, progressPct.coerceIn(0, 100), progressPct <= 0)
+             .addAction(
+                 0,
+diff --git a/app/src/main/java/com/example/data/repository/JarvisSampleCatalog.kt b/app/src/main/java/com/example/data/repository/JarvisSampleCatalog.kt
+--- a/app/src/main/java/com/example/data/repository/JarvisSampleCatalog.kt
++++ b/app/src/main/java/com/example/data/repository/JarvisSampleCatalog.kt
+@@ -162,7 +162,7 @@
+         sourceApp = "No Active Capture",
+         resolution = "—",
+         capturedAtLabel = "No frame captured",
+-        summary = "Tap 'Capture Screen' to request explicit Android MediaProjection consent for a view-only single-frame check. No taps, swipes, or uploads happen in PALM V1.",
++        summary = "Tap 'Capture Screen' to request explicit Android MediaProjection consent for a user-consented single-frame check. PALM V1 reports basic frame metadata only (resolution and FLAG_SECURE blank check); visual AI analysis is not implemented. No taps, swipes, or uploads happen.",
+         extractedKeyValues = emptyList(),
+         detectedUiElements = emptyList(),
+         isExplicitVisibleSession = false,
+@@ -174,8 +174,8 @@
+             title = "Screen View (MediaProjection)",
+             androidApi = "MediaProjectionManager + ForegroundService",
+             manifestOrSystemSetting = "FOREGROUND_SERVICE_MEDIA_PROJECTION + OS Consent Dialog",
+-            purpose = "Captures a single view-only screen frame only when explicitly requested, with a persistent notification and Stop button. No automated taps, swipes, or typing.",
+-            scopeLabel = "Single-session OS consent (view-only)",
++            purpose = "Captures a single user-consented screen frame and reports basic metadata (resolution and FLAG_SECURE check), with a persistent notification and Stop button. Visual AI analysis, taps, swipes, and typing are not implemented in V1.",
++            scopeLabel = "Single-session OS consent (metadata only)",
+             status = PermissionStatus.DENIED,
+             isSensitive = true,
+             playPolicyNote = "Visible foreground notification with Stop action and per-session system consent.",
+diff --git a/app/src/main/java/com/example/runtime/LlamaCppInferenceRuntime.kt b/app/src/main/java/com/example/runtime/LlamaCppInferenceRuntime.kt
+--- a/app/src/main/java/com/example/runtime/LlamaCppInferenceRuntime.kt
++++ b/app/src/main/java/com/example/runtime/LlamaCppInferenceRuntime.kt
+@@ -241,7 +241,7 @@
+                     memories.forEach { append("- ${it.keyLabel}: ${it.content}\n") }
+                 }
+                 if (screenContext != null && screenContext.isExplicitVisibleSession) {
+-                    append("\nVisible screen context (${screenContext.sourceApp}): ${screenContext.summary}\n")
++                    append("\nAttached screen capture metadata only (no image pixels or visual AI analysis — ${screenContext.sourceApp}): ${screenContext.summary}\n")
+                 }
+             }
+ 
+diff --git a/app/src/main/java/com/example/screen/ScreenCaptureService.kt b/app/src/main/java/com/example/screen/ScreenCaptureService.kt
+--- a/app/src/main/java/com/example/screen/ScreenCaptureService.kt
++++ b/app/src/main/java/com/example/screen/ScreenCaptureService.kt
+@@ -70,9 +70,12 @@
+ 
+         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+             .setContentTitle("PALM Screen View (Active)")
+-            .setContentText("View-only single-frame capture requested by you")
+-            .setSmallIcon(R.mipmap.ic_launcher)
++            .setContentText("User-consented single-frame metadata capture (view-only)")
++            .setSmallIcon(R.drawable.ic_notification_palm)
+             .setOngoing(true)
++            .setCategory(NotificationCompat.CATEGORY_SERVICE)
++            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
++            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+             .addAction(0, "Stop", stopPendingIntent)
+             .build()
+ 
+@@ -260,7 +263,7 @@
+                 nm.createNotificationChannel(
+                     NotificationChannel(
+                         CHANNEL_ID,
+-                        "Screen Intelligence Capture",
++                        "Screen Frame Capture",
+                         NotificationManager.IMPORTANCE_LOW,
+                     )
+                 )
+diff --git a/app/src/main/java/com/example/screen/ScreenIntelligenceController.kt b/app/src/main/java/com/example/screen/ScreenIntelligenceController.kt
+--- a/app/src/main/java/com/example/screen/ScreenIntelligenceController.kt
++++ b/app/src/main/java/com/example/screen/ScreenIntelligenceController.kt
+@@ -54,20 +54,21 @@
+ 
+         val summary = when {
+             isLikelySecureBlank ->
+-                "Captured frame ($width × $height) appears blank/black. The active window likely uses FLAG_SECURE (protected by Android/MIUI)."
++                "Captured frame ($width × $height) appears blank/black. The active window likely uses FLAG_SECURE (protected by Android/MIUI). Basic frame metadata only; visual AI analysis is not implemented in PALM V1."
+             else ->
+-                "View-only capture ($width × $height) completed via MediaProjection. Volatile bitmap was disposed immediately; nothing was written to disk or uploaded."
++                "Single screen frame captured ($width × $height) via MediaProjection. Basic frame metadata only (resolution and FLAG_SECURE check); visual AI analysis is not implemented in PALM V1. Volatile bitmap was disposed immediately; nothing was written to disk or uploaded."
+         }
+ 
+         val keyValues = buildList {
+-            add("Mode" to "View-Only (No Device Control)")
++            add("Mode" to "View-Only (Metadata Only)")
+             add("Frame Resolution" to "$width × $height")
+             add("FLAG_SECURE Blank" to if (isLikelySecureBlank) "Yes (Protected)" else "No")
++            add("Visual AI Analysis" to "Not implemented in V1")
+         }
+ 
+         _captureContext.value = ScreenCaptureContext(
+             id = "cap-${UUID.randomUUID().toString().take(8)}",
+-            sourceApp = "Android Display Frame (View-Only)",
++            sourceApp = "Android Display Frame (Metadata Only)",
+             resolution = "$width × $height",
+             capturedAtLabel = "Captured $timeLabel",
+             summary = summary,
+diff --git a/app/src/main/java/com/example/ui/JarvisApp.kt b/app/src/main/java/com/example/ui/JarvisApp.kt
+--- a/app/src/main/java/com/example/ui/JarvisApp.kt
++++ b/app/src/main/java/com/example/ui/JarvisApp.kt
+@@ -220,10 +220,11 @@
+                                 viewModel.toggleScreenContextAttachment()
+                             }
+                             navigateTopLevel(JarvisRoutes.CHAT)
+-                            viewModel.sendPrompt("Summarize the active visible screen snapshot.")
++                            viewModel.sendPrompt("Review the attached screen capture metadata (resolution and FLAG_SECURE status). Visual AI analysis is not implemented in PALM V1.")
+                         },
+                         onApproveAction = viewModel::approvePendingAction,
+                         onDenyAction = viewModel::denyPendingAction,
++                        onRefreshPermissions = viewModel::refreshOsPermissions,
+                     )
+                 }
+ 
+diff --git a/app/src/main/java/com/example/ui/JarvisViewModel.kt b/app/src/main/java/com/example/ui/JarvisViewModel.kt
+--- a/app/src/main/java/com/example/ui/JarvisViewModel.kt
++++ b/app/src/main/java/com/example/ui/JarvisViewModel.kt
+@@ -6,11 +6,11 @@
+ import android.content.pm.PackageManager
+ import android.net.Uri
+ import android.os.Build
++import androidx.core.app.NotificationManagerCompat
+ import androidx.core.content.ContextCompat
+ import androidx.lifecycle.AndroidViewModel
+ import androidx.lifecycle.viewModelScope
+ import com.example.JarvisApplication
+-import com.example.agent.LaunchableAppEntry
+ import com.example.data.local.ConversationEntity
+ import com.example.data.local.MemoryFactEntity
+ import com.example.data.local.MessageEntity
+@@ -28,7 +28,6 @@
+ import com.example.domain.model.RamBudget
+ import com.example.domain.model.RuntimeBackend
+ import com.example.domain.model.ScreenCaptureContext
+-import com.example.domain.model.SensitivityLevel
+ import com.example.domain.model.VoiceAssistantState
+ import com.example.runtime.InferenceConfig
+ import com.example.runtime.ModelLoadResult
+@@ -61,10 +60,9 @@
+     val memorySearchQuery: String = "",
+     val memoryCategoryFilter: String = "ALL",
+     val agentLogs: List<AgentActionLog> = emptyList(),
+-    val launchableApps: List<LaunchableAppEntry> = emptyList(),
+-    val isAccessibilityEnabled: Boolean = false,
+     val screenCapture: ScreenCaptureContext = JarvisSampleCatalog.initialEmptyScreenCapture(),
+     val isScreenSessionActive: Boolean = false,
++    val areNotificationsEnabled: Boolean = true,
+     val permissions: List<PermissionModule> = emptyList(),
+     val voiceState: VoiceAssistantState = VoiceAssistantState(),
+     val isOnDeviceSttAvailable: Boolean = false,
+@@ -157,7 +155,6 @@
+             capture = capture,
+             captureActive = captureActive,
+             voice = voice,
+-            accessibilityConnected = false,
+         )
+     }
+ 
+@@ -196,7 +193,7 @@
+             slice.memoryCategoryFilter == "ALL" || fact.category == slice.memoryCategoryFilter
+         }
+ 
+-        val accessibilityEnabled = false
++        val notificationsEnabled = areSystemNotificationsEnabled()
+ 
+         JarvisUiState(
+             models = resolvedModels,
+@@ -224,12 +221,11 @@
+             memorySearchQuery = slice.memorySearchQuery,
+             memoryCategoryFilter = slice.memoryCategoryFilter,
+             agentLogs = sys.audits,
+-            launchableApps = agentController.queryLaunchableApps(limit = 8),
+-            isAccessibilityEnabled = accessibilityEnabled,
+             screenCapture = sys.capture,
+             isScreenSessionActive = sys.captureActive,
++            areNotificationsEnabled = notificationsEnabled,
+             permissions = buildLivePermissionModules(
+-                accessibilityEnabled = accessibilityEnabled,
++                notificationsEnabled = notificationsEnabled,
+                 captureActive = sys.captureActive,
+             ),
+             voiceState = sys.voice,
+@@ -251,7 +247,7 @@
+             isNativeLlamaAvailable = runtimeManager.isNativeLlamaAvailable(),
+             hardwareProfile = telemetryProvider.readHardwareProfile(),
+             permissions = buildLivePermissionModules(
+-                accessibilityEnabled = false,
++                notificationsEnabled = areSystemNotificationsEnabled(),
+                 captureActive = false,
+             ),
+         ),
+@@ -269,8 +265,17 @@
+         }
+     }
+ 
++    private fun areSystemNotificationsEnabled(): Boolean {
++        val runtimeGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
++            ContextCompat.checkSelfPermission(
++                app,
++                Manifest.permission.POST_NOTIFICATIONS,
++            ) == PackageManager.PERMISSION_GRANTED
++        return runtimeGranted && NotificationManagerCompat.from(app).areNotificationsEnabled()
++    }
++
+     private fun buildLivePermissionModules(
+-        accessibilityEnabled: Boolean,
++        notificationsEnabled: Boolean,
+         captureActive: Boolean,
+     ): List<PermissionModule> {
+         val micGranted = ContextCompat.checkSelfPermission(
+@@ -278,20 +283,10 @@
+             Manifest.permission.RECORD_AUDIO,
+         ) == PackageManager.PERMISSION_GRANTED
+ 
+-        val notifGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+-            ContextCompat.checkSelfPermission(
+-                app,
+-                Manifest.permission.POST_NOTIFICATIONS,
+-            ) == PackageManager.PERMISSION_GRANTED
+-        } else {
+-            true
+-        }
+-
+         return JarvisSampleCatalog.initialPermissions().map { mod ->
+             val status = when (mod.id) {
+                 "perm_mic" -> if (micGranted) PermissionStatus.GRANTED else PermissionStatus.DENIED
+-                "perm_notifications" -> if (notifGranted) PermissionStatus.GRANTED else PermissionStatus.DENIED
+-                "perm_accessibility" -> if (accessibilityEnabled) PermissionStatus.GRANTED else PermissionStatus.DENIED
++                "perm_notifications" -> if (notificationsEnabled) PermissionStatus.GRANTED else PermissionStatus.DENIED
+                 "perm_mediaprojection" -> if (captureActive) PermissionStatus.GRANTED else PermissionStatus.DENIED
+                 else -> PermissionStatus.DENIED
+             }
+@@ -665,48 +660,15 @@
+         screenController.clearCapture()
+     }
+ 
+-    fun runReadVisibleUiTree() {
+-        viewModelScope.launch {
+-            val log = agentController.executeReadVisibleUiTree()
+-            memoryRepository.recordAgentAudit(log)
+-            if (log.status == AgentStepStatus.DENIED) {
+-                uiSlice.update { it.copy(runtimeNotice = log.description) }
+-            }
+-        }
+-    }
+-
+-    fun queueLaunchAppProposal(targetApp: LaunchableAppEntry) {
+-        viewModelScope.launch {
+-            val proposal = agentController.buildSensitiveLaunchProposal(targetApp)
+-            if (uiState.value.requireAgentConfirmation) {
+-                memoryRepository.recordAgentAudit(proposal)
+-            } else {
+-                val ok = agentController.launchApprovedPackage(targetApp.packageName)
+-                memoryRepository.recordAgentAudit(
+-                    proposal.copy(
+-                        status = if (ok) AgentStepStatus.COMPLETED else AgentStepStatus.DENIED,
+-                        confirmationPrompt = null,
+-                    )
+-                )
+-            }
+-        }
+-    }
+-
+     fun approvePendingAction(action: AgentActionLog) {
+         viewModelScope.launch {
+-            val launched = if (action.sensitivity == SensitivityLevel.SENSITIVE_ACTION && action.targetApp.contains(".")) {
+-                agentController.launchApprovedPackage(action.targetApp)
+-            } else {
+-                true
+-            }
++            val resolution = agentController.resolveApproval(action)
+             memoryRepository.updateAgentAuditStatus(
+                 id = action.id,
+-                status = if (launched) AgentStepStatus.COMPLETED else AgentStepStatus.DENIED,
+-                durationMs = 120,
++                status = resolution.status,
++                durationMs = null,
+             )
+-            if (!launched) {
+-                uiSlice.update { it.copy(runtimeNotice = "Unable to launch ${action.targetApp}.") }
+-            }
++            uiSlice.update { it.copy(runtimeNotice = resolution.notice) }
+         }
+     }
+ 
+@@ -787,5 +749,4 @@
+     val capture: ScreenCaptureContext,
+     val captureActive: Boolean,
+     val voice: VoiceAssistantState,
+-    val accessibilityConnected: Boolean,
+ )
+diff --git a/app/src/main/java/com/example/ui/screens/AgentScreen.kt b/app/src/main/java/com/example/ui/screens/AgentScreen.kt
+--- a/app/src/main/java/com/example/ui/screens/AgentScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/AgentScreen.kt
+@@ -1,6 +1,8 @@
+ package com.example.ui.screens
+ 
++import android.Manifest
+ import android.content.Intent
++import android.os.Build
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.foundation.background
+@@ -61,6 +63,7 @@
+     onAskAboutScreenInChat: () -> Unit,
+     onApproveAction: (AgentActionLog) -> Unit,
+     onDenyAction: (String) -> Unit,
++    onRefreshPermissions: () -> Unit,
+     modifier: Modifier = Modifier,
+ ) {
+     var dialogAction by remember { mutableStateOf<AgentActionLog?>(null) }
+@@ -71,10 +74,17 @@
+         onMediaProjectionResult(result.resultCode, result.data)
+     }
+ 
++    val notificationLauncher = rememberLauncherForActivityResult(
++        contract = ActivityResultContracts.RequestPermission(),
++    ) {
++        onRefreshPermissions()
++    }
++
+     dialogAction?.let { pending ->
+         ActionConfirmationDialog(
+             title = pending.title,
+-            prompt = pending.confirmationPrompt ?: "Authorize this Android action?",
++            prompt = pending.confirmationPrompt
++                ?: "Record your decision for this local audit entry? PALM V1 does not launch apps or control your device.",
+             targetApp = pending.targetApp,
+             onApprove = {
+                 onApproveAction(pending)
+@@ -95,7 +105,7 @@
+         item {
+             SectionHeader(
+                 title = "Screen & Privacy",
+-                subtitle = "View-only MediaProjection · No device control in PALM V1",
++                subtitle = "View-only MediaProjection · Basic metadata only · No visual AI or device control",
+             )
+         }
+ 
+@@ -116,7 +126,7 @@
+                         )
+                         Spacer(modifier = Modifier.width(8.dp))
+                         Text(
+-                            text = "Screen View (MediaProjection)",
++                            text = "Screen Frame Capture (MediaProjection)",
+                             style = MaterialTheme.typography.titleMedium,
+                             color = MaterialTheme.colorScheme.onSurface,
+                         )
+@@ -124,7 +134,7 @@
+                     TelemetryPill(
+                         label = when {
+                             state.isScreenSessionActive -> "SHARING ACTIVE"
+-                            state.screenCapture.isExplicitVisibleSession -> "FRAME READY"
++                            state.screenCapture.isExplicitVisibleSession -> "METADATA READY"
+                             else -> "IDLE"
+                         },
+                         accentColor = when {
+@@ -147,6 +157,36 @@
+                     style = MaterialTheme.typography.bodySmall,
+                     color = MaterialTheme.colorScheme.onSurface,
+                 )
++
++                if (!state.areNotificationsEnabled) {
++                    Spacer(modifier = Modifier.height(10.dp))
++                    Row(
++                        modifier = Modifier
++                            .fillMaxWidth()
++                            .clip(MaterialTheme.shapes.small)
++                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
++                            .border(1.dp, CautionAmber.copy(alpha = 0.5f), MaterialTheme.shapes.small)
++                            .padding(horizontal = 12.dp, vertical = 10.dp),
++                        horizontalArrangement = Arrangement.SpaceBetween,
++                        verticalAlignment = Alignment.CenterVertically,
++                    ) {
++                        Text(
++                            text = "Notifications are disabled. Android 13+ may hide the active-capture indicator and shade Stop button. Keep PALM open or enable notifications.",
++                            style = MaterialTheme.typography.labelSmall,
++                            color = MaterialTheme.colorScheme.onSurface,
++                            modifier = Modifier.weight(1f),
++                        )
++                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                            Spacer(modifier = Modifier.width(8.dp))
++                            OutlinedButton(
++                                onClick = { notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
++                                modifier = Modifier.testTag("screen_enable_notifications_button"),
++                            ) {
++                                Text("Enable")
++                            }
++                        }
++                    }
++                }
+ 
+                 Spacer(modifier = Modifier.height(12.dp))
+                 Row(
+@@ -185,7 +225,7 @@
+                             onClick = onAskAboutScreenInChat,
+                             modifier = Modifier.testTag("agent_ask_screen_button"),
+                         ) {
+-                            Text("Ask Chat")
++                            Text("Send Metadata")
+                         }
+                         OutlinedButton(
+                             onClick = onClearScreenCapture,
+@@ -218,10 +258,10 @@
+                 }
+                 Spacer(modifier = Modifier.height(8.dp))
+                 Text(
+-                    text = "• Accessibility device control (taps, swipes, typing, silent UI tree scraping) is removed from V1.\n" +
+-                        "• Screen capture is single-frame, per-session consent via Android MediaProjection with a persistent notification and Stop action.\n" +
++                    text = "• Accessibility device control (taps, swipes, typing, silent UI tree scraping), installed-app enumeration, and automatic app launching are removed from V1.\n" +
++                        "• Screen capture is single-frame, per-session consent via Android MediaProjection with a foreground indicator and Stop controls. PALM V1 reports basic frame metadata only (resolution and FLAG_SECURE check) and disposes the bitmap immediately; visual AI analysis is not implemented.\n" +
+                         "• Local inference is default; nothing leaves your device unless you explicitly start a download.\n" +
+-                        "• PDF / document selection and full persistent memory edit/export controls are planned for future releases.",
++                        "• Full persistent memory edit/export controls are planned for future releases.",
+                     style = MaterialTheme.typography.bodySmall,
+                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                 )
+diff --git a/app/src/main/java/com/example/ui/screens/ChatScreen.kt b/app/src/main/java/com/example/ui/screens/ChatScreen.kt
+--- a/app/src/main/java/com/example/ui/screens/ChatScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/ChatScreen.kt
+@@ -188,8 +188,8 @@
+                 onClick = onToggleScreenContext,
+                 label = {
+                     Text(
+-                        if (state.screenCapture.isExplicitVisibleSession) "Screen Frame Ready"
+-                        else "Screen Frame (Empty)"
++                        if (state.screenCapture.isExplicitVisibleSession) "Screen Metadata Ready"
++                        else "Screen Metadata (Empty)"
+                     )
+                 },
+                 leadingIcon = {
+diff --git a/app/src/main/java/com/example/ui/screens/HomeScreen.kt b/app/src/main/java/com/example/ui/screens/HomeScreen.kt
+--- a/app/src/main/java/com/example/ui/screens/HomeScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/HomeScreen.kt
+@@ -213,7 +213,7 @@
+                             )
+                             Spacer(modifier = Modifier.height(8.dp))
+                             Text(
+-                                text = "Sensitive UI steps stay paused until you explicitly authorize them.",
++                                text = "Pending audit entries stay paused until you review them. PALM V1 does not launch apps or control your device.",
+                                 style = MaterialTheme.typography.bodyMedium,
+                                 color = MaterialTheme.colorScheme.onSurface,
+                             )
+@@ -280,7 +280,7 @@
+                     CompactSubsystemRow(
+                         icon = Icons.Outlined.ScreenshotMonitor,
+                         title = "Screen View",
+-                        meta = if (state.screenCapture.isExplicitVisibleSession) "Frame ready" else "View-only idle",
++                        meta = if (state.screenCapture.isExplicitVisibleSession) "Metadata ready" else "View-only idle",
+                         onClick = onOpenAgent,
+                         testTag = "home_screen_tile",
+                     )
+diff --git a/app/src/main/java/com/example/ui/screens/PermissionsScreen.kt b/app/src/main/java/com/example/ui/screens/PermissionsScreen.kt
+--- a/app/src/main/java/com/example/ui/screens/PermissionsScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/PermissionsScreen.kt
+@@ -139,17 +139,32 @@
+                                     "perm_notifications" -> {
+                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
++                                        } else {
++                                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
++                                                data = Uri.fromParts("package", context.packageName, null)
++                                            }
++                                            context.startActivity(intent)
+                                         }
+                                     }
+                                     "perm_mediaprojection" -> projectionLauncher.launch(createMediaProjectionIntent())
+                                 }
++                            },
++                            enabled = when (perm.id) {
++                                "perm_notifications" -> !isGranted
++                                else -> true
+                             },
+                             modifier = Modifier.testTag("perm_action_${perm.id}"),
+                         ) {
+                             Text(
+                                 when (perm.id) {
+                                     "perm_mediaprojection" -> "Request View"
+-                                    "perm_notifications" -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) "Auto (API <33)" else if (isGranted) "Granted" else "Grant"
++                                    "perm_notifications" -> if (isGranted) {
++                                        "Enabled"
++                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                                        "Grant"
++                                    } else {
++                                        "App Info"
++                                    }
+                                     else -> if (isGranted) "Granted" else "Grant"
+                                 }
+                             )
+diff --git a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+--- a/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/com/example/ui/screens/SettingsScreen.kt
+@@ -66,8 +66,8 @@
+                     )
+                     Spacer(modifier = Modifier.height(14.dp))
+                     ToggleRow(
+-                        title = "Confirm App Launches",
+-                        subtitle = "Accessibility device control is removed in PALM V1. Pause for confirmation before opening other apps.",
++                        title = "Require Audit Confirmation",
++                        subtitle = "Accessibility device control and app launching are disabled in PALM V1. Keep confirmation enabled when reviewing audit entries.",
+                         checked = state.requireAgentConfirmation,
+                         onCheckedChange = onSetRequireAgentConfirm,
+                         testTag = "settings_agent_confirm_switch",
+diff --git a/app/src/main/res/drawable/ic_launcher_monochrome.xml b/app/src/main/res/drawable/ic_launcher_monochrome.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_launcher_monochrome.xml
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="108dp"
++    android:height="108dp"
++    android:viewportWidth="108"
++    android:viewportHeight="108">
++    <!-- AI core suspended above the palm (strictly alpha-only inside 66dp safe zone) -->
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M54,30C49.58,30 46,33.58 46,38C46,42.42 49.58,46 54,46C58.42,46 62,42.42 62,38C62,33.58 58.42,30 54,30Z" />
++    <!-- Minimal cupped palm silhouette cradling the core -->
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M36,48C33.79,48 32,49.79 32,52V56C32,68.15 41.85,78 54,78C66.15,78 76,68.15 76,56V52C76,49.79 74.21,48 72,48C69.79,48 68,49.79 68,52V55.5C68,63.51 61.73,70 54,70C46.27,70 40,63.51 40,55.5V52C40,49.79 38.21,48 36,48Z" />
++    <!-- Subtle inner palm pulse bar -->
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M54,51C50.69,51 48,53.69 48,57V60C48,62.21 50.69,64 54,64C57.31,64 60,62.21 60,60V57C60,53.69 57.31,51 54,51Z" />
++</vector>
+diff --git a/app/src/main/res/drawable/ic_notification_palm.xml b/app/src/main/res/drawable/ic_notification_palm.xml
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_notification_palm.xml
+@@ -0,0 +1,15 @@
++<?xml version="1.0" encoding="utf-8"?>
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <!-- AI core circle -->
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M12,3.5C10.07,3.5 8.5,5.07 8.5,7C8.5,8.93 10.07,10.5 12,10.5C13.93,10.5 15.5,8.93 15.5,7C15.5,5.07 13.93,3.5 12,3.5Z" />
++    <!-- Cupped palm silhouette -->
++    <path
++        android:fillColor="#FFFFFF"
++        android:pathData="M5.5,11C4.4,11 3.5,11.9 3.5,13V13.5C3.5,18.19 7.31,21.5 12,21.5C16.69,21.5 20.5,18.19 20.5,13.5V13C20.5,11.9 19.6,11 18.5,11C17.4,11 16.5,11.9 16.5,13V13.3C16.5,15.95 14.49,18 12,18C9.51,18 7.5,15.95 7.5,13.3V13C7.5,11.9 6.6,11 5.5,11Z" />
++</vector>
+diff --git a/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml b/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+--- a/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
++++ b/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml
+@@ -2,5 +2,5 @@
+ <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+     <background android:drawable="@drawable/ic_launcher_background" />
+     <foreground android:drawable="@drawable/ic_launcher_foreground" />
+-    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
++    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+ </adaptive-icon>
+diff --git a/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml b/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+--- a/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
++++ b/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml
+@@ -2,5 +2,5 @@
+ <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+     <background android:drawable="@drawable/ic_launcher_background" />
+     <foreground android:drawable="@drawable/ic_launcher_foreground" />
+-    <monochrome android:drawable="@drawable/ic_launcher_foreground" />
++    <monochrome android:drawable="@drawable/ic_launcher_monochrome" />
+ </adaptive-icon>
+diff --git a/app/src/test/java/com/example/PalmHardeningTest.kt b/app/src/test/java/com/example/PalmHardeningTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/com/example/PalmHardeningTest.kt
+@@ -0,0 +1,136 @@
++package com.example
++
++import android.accessibilityservice.AccessibilityService
++import android.content.Context
++import android.graphics.drawable.VectorDrawable
++import androidx.core.content.ContextCompat
++import androidx.test.core.app.ApplicationProvider
++import com.example.agent.AgentExecutionController
++import com.example.agent.JarvisAccessibilityService
++import com.example.data.repository.JarvisSampleCatalog
++import com.example.domain.model.AgentActionLog
++import com.example.domain.model.AgentStepStatus
++import com.example.domain.model.SensitivityLevel
++import com.example.runtime.LlamaCppInferenceRuntime
++import com.example.screen.ScreenIntelligenceController
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++
++/**
++ * Hardening regression tests for W2-W6.
++ * Note: protected-package allowlist assertions live in LlamaCppRuntimeAndLifecycleTest
++ * and are intentionally not duplicated here.
++ */
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [36])
++class PalmHardeningTest {
++
++    @Test
++    fun `w2 approval policy blocks sensitive and package-targeted actions without launching apps`() {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val controller = AgentExecutionController(context)
++
++        val sensitiveLog = AgentActionLog(
++            id = "act-sensitive",
++            title = "Open Settings",
++            targetApp = "com.android.settings",
++            description = "Legacy sensitive entry",
++            steps = emptyList(),
++            status = AgentStepStatus.AWAITING_CONFIRMATION,
++            sensitivity = SensitivityLevel.SENSITIVE_ACTION,
++            timestampLabel = "Pending",
++            confirmationPrompt = "Allow?",
++        )
++        val sensitive = controller.resolveApproval(sensitiveLog)
++        assertEquals(AgentStepStatus.DENIED, sensitive.status)
++        assertTrue(sensitive.notice.contains("disabled in PALM V1"))
++
++        val packageTargeted = AgentExecutionController.resolveApprovalDecision(
++            sensitivity = SensitivityLevel.READ_ONLY,
++            targetApp = "com.example.other",
++        )
++        assertEquals(AgentStepStatus.DENIED, packageTargeted.status)
++
++        val generalAudit = AgentExecutionController.resolveApprovalDecision(
++            sensitivity = SensitivityLevel.READ_ONLY,
++            targetApp = "Local Audit",
++        )
++        assertEquals(AgentStepStatus.COMPLETED, generalAudit.status)
++        assertTrue(generalAudit.notice.contains("does not launch apps"))
++    }
++
++    @Test
++    fun `w2 accessibility service subclass is removed`() {
++        assertFalse(AccessibilityService::class.java.isAssignableFrom(JarvisAccessibilityService::class.java))
++    }
++
++    @Test
++    fun `w3 and w4 monochrome launcher and notification icons resolve as vector drawables`() {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val monochrome = ContextCompat.getDrawable(context, R.drawable.ic_launcher_monochrome)
++        val notification = ContextCompat.getDrawable(context, R.drawable.ic_notification_palm)
++
++        assertTrue("Expected VectorDrawable for monochrome launcher icon", monochrome is VectorDrawable)
++        assertTrue("Expected VectorDrawable for notification small icon", notification is VectorDrawable)
++    }
++
++    @Test
++    fun `w5 screen capture controller reports metadata only for normal and secure-blank frames`() {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        val controller = ScreenIntelligenceController(context)
++
++        controller.onCapturedFrame(width = 1080, height = 2400, isLikelySecureBlank = false)
++        val normal = controller.captureContext.value
++        assertEquals("1080 × 2400", normal.resolution)
++        assertTrue(normal.isExplicitVisibleSession)
++        assertTrue(normal.detectedUiElements.isEmpty())
++        assertTrue(normal.summary.contains("metadata only", ignoreCase = true))
++        assertTrue(normal.summary.contains("visual AI analysis is not implemented", ignoreCase = true))
++        assertTrue(normal.extractedKeyValues.any { it.first == "Visual AI Analysis" && it.second.contains("Not implemented") })
++
++        controller.onCapturedFrame(width = 1080, height = 2400, isLikelySecureBlank = true)
++        val secureBlank = controller.captureContext.value
++        assertTrue(secureBlank.summary.contains("FLAG_SECURE"))
++        assertTrue(secureBlank.summary.contains("visual AI analysis is not implemented", ignoreCase = true))
++        assertTrue(secureBlank.extractedKeyValues.any { it.first == "FLAG_SECURE Blank" && it.second.startsWith("Yes") })
++    }
++
++    @Test
++    fun `w5 screen capture wording explicitly states metadata-only and no visual ai analysis`() {
++        val empty = JarvisSampleCatalog.initialEmptyScreenCapture()
++        assertTrue(empty.summary.contains("metadata only", ignoreCase = true))
++        assertTrue(empty.summary.contains("visual AI analysis is not implemented", ignoreCase = true))
++
++        val perms = JarvisSampleCatalog.initialPermissions()
++        val mediaProj = perms.first { it.id == "perm_mediaprojection" }
++        assertTrue(mediaProj.purpose.contains("metadata", ignoreCase = true))
++        assertTrue(mediaProj.purpose.contains("Visual AI analysis", ignoreCase = true))
++
++        val prompt = LlamaCppInferenceRuntime.formatPrompt(
++            userPrompt = "Check",
++            memories = emptyList(),
++            screenContext = empty.copy(
++                sourceApp = "Android Display Frame (Metadata Only)",
++                summary = "Basic frame metadata only; visual AI analysis is not implemented in PALM V1.",
++                isExplicitVisibleSession = true,
++            ),
++            templateHint = null,
++        )
++        assertTrue(prompt.contains("metadata only", ignoreCase = true))
++        assertTrue(prompt.contains("no image pixels", ignoreCase = true))
++    }
++
++    @Test
++    fun `w6 permissions catalog includes notifications and excludes accessibility`() {
++        val ids = JarvisSampleCatalog.initialPermissions().map { it.id }
++        assertTrue("perm_notifications" in ids)
++        assertTrue("perm_mediaprojection" in ids)
++        assertTrue("perm_mic" in ids)
++        assertFalse("perm_accessibility" in ids)
++    }
++}

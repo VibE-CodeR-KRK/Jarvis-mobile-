@@ -139,17 +139,32 @@ fun PermissionsScreen(
                                     "perm_notifications" -> {
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        } else {
+                                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                                data = Uri.fromParts("package", context.packageName, null)
+                                            }
+                                            context.startActivity(intent)
                                         }
                                     }
                                     "perm_mediaprojection" -> projectionLauncher.launch(createMediaProjectionIntent())
                                 }
+                            },
+                            enabled = when (perm.id) {
+                                "perm_notifications" -> !isGranted
+                                else -> true
                             },
                             modifier = Modifier.testTag("perm_action_${perm.id}"),
                         ) {
                             Text(
                                 when (perm.id) {
                                     "perm_mediaprojection" -> "Request View"
-                                    "perm_notifications" -> if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) "Auto (API <33)" else if (isGranted) "Granted" else "Grant"
+                                    "perm_notifications" -> if (isGranted) {
+                                        "Enabled"
+                                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        "Grant"
+                                    } else {
+                                        "App Info"
+                                    }
                                     else -> if (isGranted) "Granted" else "Grant"
                                 }
                             )

@@ -68,7 +68,7 @@ object LlamaCppBridge : NativeLlamaBridge {
         callback: NativeTokenCallback,
     ): Int {
         if (!nativeLoaded) return -100
-        return nativeStartCompletion(handle, prompt, maxTokens, callback)
+        return nativeStartCompletion(handle, prompt.toByteArray(Charsets.UTF_8), maxTokens, callback)
     }
 
     override fun requestCancel(handle: Long) {
@@ -99,7 +99,7 @@ object LlamaCppBridge : NativeLlamaBridge {
 
     private external fun nativeStartCompletion(
         handle: Long,
-        prompt: String,
+        promptUtf8: ByteArray,
         maxTokens: Int,
         callback: NativeTokenCallback,
     ): Int
