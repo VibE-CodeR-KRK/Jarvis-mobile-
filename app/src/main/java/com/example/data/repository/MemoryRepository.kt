@@ -13,10 +13,18 @@ import com.example.domain.model.AgentActionLog
 import com.example.domain.model.AgentStep
 import com.example.domain.model.AgentStepStatus
 import com.example.domain.model.SensitivityLevel
+import com.example.memory.MemoryContextBuilder
+import com.example.memory.SimpleDate
+import com.example.memory.UserMemoryExtractor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.UUID
+
+data class MemorySaveUndoToken(
+    val savedFact: MemoryFactEntity,
+    val replacedFacts: List<MemoryFactEntity>,
+)
 
 class MemoryRepository(
     private val conversationDao: ConversationDao,
@@ -97,6 +105,30 @@ class MemoryRepository(
             .take(limit)
     }
 
+    /**
+     * Phase 3 prompt builder: always includes the user profile (name, birth date with computed
+     * age, pinned facts) plus relevant unpinned facts, strictly bounded by [maxChars].
+     */
+    suspend fun buildPromptMemoryContext(
+        prompt: String,
+        today: SimpleDate = SimpleDate.today(),
+        maxChars: Int = MemoryContextBuilder.MAX_MEMORY_CONTEXT_CHARS,
+    ): List<MemoryFactEntity> {
+        val allMemories = runCatching { memoryFactDao.observeAllMemories().first() }.getOrDefault(emptyList())
+        val ftsQuery = sanitizeFtsQueryForRetrieval(prompt)
+        val matched = if (ftsQuery.isNotBlank()) {
+            runCatching { memoryFactDao.queryRelevantMemoriesFts(ftsQuery, 12) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        return MemoryContextBuilder.selectForPrompt(
+            allMemories = allMemories,
+            relevantMemories = matched,
+            today = today,
+            maxChars = maxChars,
+        )
+    }
+
     suspend fun ensureSeeded() {
         val now = System.currentTimeMillis()
         val existingPrefs = preferencesMap.first()
@@ -136,11 +168,17 @@ class MemoryRepository(
                     PreferenceEntity(PREF_DARK_THEME, "true"),
                     PreferenceEntity(PREF_KV_QUANT, "Q8_0"),
                     PreferenceEntity(PREF_MAX_MODEL_RAM_MB, "3800"),
+                    PreferenceEntity(PREF_MEMORY_ENABLED, "true"),
                     PreferenceEntity(PREF_SEEDED_STARTER_MEMORIES, "true"),
                 )
             )
-        } else if (existingPrefs[PREF_SEEDED_STARTER_MEMORIES] != "true") {
-            preferenceDao.upsertPreference(PreferenceEntity(PREF_SEEDED_STARTER_MEMORIES, "true"))
+        } else {
+            if (existingPrefs[PREF_SEEDED_STARTER_MEMORIES] != "true") {
+                preferenceDao.upsertPreference(PreferenceEntity(PREF_SEEDED_STARTER_MEMORIES, "true"))
+            }
+            if (!existingPrefs.containsKey(PREF_MEMORY_ENABLED)) {
+                preferenceDao.upsertPreference(PreferenceEntity(PREF_MEMORY_ENABLED, "true"))
+            }
         }
     }
 
@@ -190,16 +228,102 @@ class MemoryRepository(
         conversationDao.touchConversation(conversationId, now)
     }
 
-    suspend fun addMemoryFact(category: String, keyLabel: String, content: String) {
+    suspend fun addMemoryFact(
+        category: String,
+        keyLabel: String,
+        content: String,
+        isPinned: Boolean = false,
+        sourceConversationId: String? = null,
+    ): MemoryFactEntity {
+        val entity = MemoryFactEntity(
+            id = "mem-${UUID.randomUUID().toString().take(8)}",
+            category = category,
+            keyLabel = keyLabel.trim(),
+            content = content.trim(),
+            sourceConversationId = sourceConversationId,
+            createdAt = System.currentTimeMillis(),
+            isPinned = isPinned,
+        )
+        memoryFactDao.insertMemory(entity)
+        return entity
+    }
+
+    /**
+     * Inserts a new memory fact and removes older user facts sharing the same normalized keyLabel.
+     * When [replaceAgeEntry] is true (a full birth date with year was saved), any older static
+     * Age entry is also replaced so computed age stays authoritative.
+     * Returns null when the exact same keyLabel and content are already saved.
+     */
+    suspend fun upsertFactReplacingSameKey(
+        category: String,
+        keyLabel: String,
+        content: String,
+        sourceConversationId: String? = null,
+        isPinned: Boolean = false,
+        replaceAgeEntry: Boolean = false,
+    ): MemorySaveUndoToken? {
+        val cleanKey = keyLabel.trim()
+        val cleanContent = content.trim()
+        if (cleanKey.isBlank() || cleanContent.isBlank()) return null
+
+        val existingAll = memoryFactDao.observeAllMemories().first()
+        val sameSlot = existingAll.filter { fact ->
+            fact.id !in STARTER_MEMORY_IDS &&
+                fact.keyLabel.trim().equals(cleanKey, ignoreCase = true)
+        }
+        val redundantAge = if (replaceAgeEntry) {
+            existingAll.filter { fact ->
+                fact.id !in STARTER_MEMORY_IDS &&
+                    fact.keyLabel.trim().equals(UserMemoryExtractor.KEY_AGE, ignoreCase = true)
+            }
+        } else {
+            emptyList()
+        }
+
+        // Skip duplicate save if the exact fact is already present and no stale Age row remains.
+        if (sameSlot.size == 1 &&
+            redundantAge.isEmpty() &&
+            sameSlot.first().content.trim().equals(cleanContent, ignoreCase = true)
+        ) {
+            return null
+        }
+
+        val replaced = (sameSlot + redundantAge).distinctBy { it.id }
+        val saved = MemoryFactEntity(
+            id = "mem-${UUID.randomUUID().toString().take(8)}",
+            category = category,
+            keyLabel = cleanKey,
+            content = cleanContent,
+            sourceConversationId = sourceConversationId,
+            createdAt = System.currentTimeMillis(),
+            isPinned = isPinned || sameSlot.any { it.isPinned },
+        )
+        replaced.forEach { old -> memoryFactDao.deleteMemoryById(old.id) }
+        memoryFactDao.insertMemory(saved)
+        return MemorySaveUndoToken(savedFact = saved, replacedFacts = replaced)
+    }
+
+    suspend fun undoMemorySave(token: MemorySaveUndoToken) {
+        memoryFactDao.deleteMemoryById(token.savedFact.id)
+        if (token.replacedFacts.isNotEmpty()) {
+            memoryFactDao.insertAll(token.replacedFacts)
+        }
+    }
+
+    suspend fun updateMemoryFact(
+        id: String,
+        category: String,
+        keyLabel: String,
+        content: String,
+        isPinned: Boolean,
+    ) {
+        val existing = memoryFactDao.observeAllMemories().first().firstOrNull { it.id == id } ?: return
         memoryFactDao.insertMemory(
-            MemoryFactEntity(
-                id = "mem-${UUID.randomUUID().toString().take(8)}",
+            existing.copy(
                 category = category,
                 keyLabel = keyLabel.trim(),
                 content = content.trim(),
-                sourceConversationId = null,
-                createdAt = System.currentTimeMillis(),
-                isPinned = false,
+                isPinned = isPinned,
             )
         )
     }
@@ -256,9 +380,54 @@ class MemoryRepository(
         const val PREF_DARK_THEME = "dark_theme"
         const val PREF_KV_QUANT = "kv_quant"
         const val PREF_MAX_MODEL_RAM_MB = "max_model_ram_mb"
+        const val PREF_MEMORY_ENABLED = "memory_enabled"
         const val PREF_SEEDED_STARTER_MEMORIES = "seeded_starter_memories"
 
         val STARTER_MEMORY_IDS = setOf("mem-device-policy", "mem-offline-policy")
+
+        fun exportMemoriesAsJson(
+            memories: List<MemoryFactEntity>,
+            includeStarterPolicyNotes: Boolean = false,
+        ): String {
+            val filtered = if (includeStarterPolicyNotes) {
+                memories
+            } else {
+                memories.filterNot { it.id in STARTER_MEMORY_IDS }
+            }
+            val sb = StringBuilder()
+            sb.append("{\n")
+            sb.append("  \"format\": \"palm-memory-v1\",\n")
+            sb.append("  \"count\": ${filtered.size},\n")
+            sb.append("  \"memories\": [")
+            if (filtered.isNotEmpty()) sb.append("\n")
+            filtered.forEachIndexed { idx, fact ->
+                sb.append("    {\n")
+                sb.append("      \"category\": \"${escapeJson(fact.category)}\",\n")
+                sb.append("      \"label\": \"${escapeJson(fact.keyLabel)}\",\n")
+                sb.append("      \"content\": \"${escapeJson(fact.content)}\",\n")
+                sb.append("      \"pinned\": ${fact.isPinned},\n")
+                sb.append("      \"createdAt\": ${fact.createdAt}\n")
+                sb.append("    }")
+                if (idx < filtered.lastIndex) sb.append(",")
+                sb.append("\n")
+            }
+            if (filtered.isNotEmpty()) sb.append("  ")
+            sb.append("]\n}\n")
+            return sb.toString()
+        }
+
+        private fun escapeJson(value: String): String = buildString {
+            for (ch in value) {
+                when (ch) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (ch.code < 0x20) append(String.format("\\u%04x", ch.code)) else append(ch)
+                }
+            }
+        }
 
         private val RETRIEVAL_STOP_WORDS = setOf(
             "the", "and", "for", "from", "with", "that", "this", "what", "who", "when",

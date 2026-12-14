@@ -174,9 +174,14 @@ fun SettingsScreen(
             SectionHeader(title = "More")
             Spacer(modifier = Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val memStatus = if (state.memoryEnabled) {
+                    "On · ${state.memoryProfile.totalUserFactCount} saved. View, edit, export, or delete."
+                } else {
+                    "Off · Tap to manage saved memories or turn it back on."
+                }
                 SettingsLinkCard(
-                    title = "Memory & Notes",
-                    subtitle = "View, search, pin, or delete saved notes",
+                    title = "Memory",
+                    subtitle = memStatus,
                     onClick = onOpenMemory,
                     testTag = "settings_open_memory",
                 )

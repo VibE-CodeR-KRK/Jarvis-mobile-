@@ -80,6 +80,7 @@ fun ChatScreen(
     onSendPrompt: (String) -> Unit,
     onStopGeneration: () -> Unit,
     onToggleMemoryInjection: () -> Unit,
+    onOpenMemory: () -> Unit,
     onStartOneTapDownload: (modelId: String, allowThisDownloadOffline: Boolean, autoLoadAndOpenChat: Boolean) -> Unit,
     onCancelDownload: (String) -> Unit,
     onLoadModel: (String) -> Unit,
@@ -343,9 +344,14 @@ fun ChatScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilterChip(
-                    selected = state.injectMemoryContext,
+                    selected = state.memoryEnabled,
                     onClick = onToggleMemoryInjection,
-                    label = { Text("Local Notes (${state.memoryFacts.size})") },
+                    label = {
+                        Text(
+                            if (state.memoryEnabled) "Memory (${state.memoryProfile.totalUserFactCount})"
+                            else "Memory off"
+                        )
+                    },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Outlined.Memory,
@@ -358,6 +364,12 @@ fun ChatScreen(
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     ),
                     modifier = Modifier.testTag("chat_memory_toggle_chip"),
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenMemory,
+                    label = { Text("Manage") },
+                    modifier = Modifier.testTag("chat_open_memory_chip"),
                 )
             }
             Spacer(modifier = Modifier.height(6.dp))

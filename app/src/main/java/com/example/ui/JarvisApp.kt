@@ -19,8 +19,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -105,6 +107,19 @@ fun JarvisApp(
         }
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.memorySavedEvents.collect { notice ->
+            val result = snackbarHostState.showSnackbar(
+                message = notice.message,
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.undoMemorySave(notice.undoTokens)
+            }
+        }
+    }
+
     val showBottomBar = topLevelDestinations.any { it.route == currentRoute }
 
     JarvisTheme(darkTheme = state.darkTheme) {
@@ -168,6 +183,7 @@ fun JarvisApp(
                         onSendPrompt = viewModel::sendPrompt,
                         onStopGeneration = viewModel::stopGeneration,
                         onToggleMemoryInjection = viewModel::toggleMemoryInjection,
+                        onOpenMemory = { navController.navigate(JarvisRoutes.MEMORY) },
                         onStartOneTapDownload = viewModel::startOneTapModelDownload,
                         onCancelDownload = viewModel::cancelDownload,
                         onLoadModel = viewModel::switchModel,
@@ -236,12 +252,15 @@ fun JarvisApp(
                     MemoryScreen(
                         state = state,
                         onBack = { navController.popBackStack() },
+                        onSetMemoryEnabled = viewModel::setMemoryEnabled,
                         onSearchChange = viewModel::updateMemorySearch,
                         onCategoryFilterChange = viewModel::setMemoryCategoryFilter,
                         onAddMemoryFact = viewModel::addMemoryFact,
+                        onUpdateMemoryFact = viewModel::updateMemoryFact,
                         onTogglePin = viewModel::toggleMemoryPin,
                         onDeleteMemory = viewModel::deleteMemory,
                         onDeleteConversation = viewModel::deleteConversation,
+                        onExportMemoriesJson = viewModel::exportMemoriesJson,
                     )
                 }
 

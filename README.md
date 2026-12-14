@@ -28,6 +28,14 @@ Primary reference device: **Xiaomi Mi 10T (Snapdragon 865, 8 GB physical LPDDR5 
 - **Conversation key-points preservation:** When trimming older turns (or if you switched models before a reply finished), PALM compacts long older assistant replies first, preserves unanswered user statements, and keeps concise user key points from dropped turns in the system prompt so facts on any topic carry over after switching.
 - **Reply attribution:** New replies save and display the friendly name of the model that wrote them (e.g., `Fast`, `Balanced`, `Smart`).
 
+## What's New (PALM V2 — Phase 3)
+
+- **Memory across all chats:** Deterministic, user-only extraction (`UserMemoryExtractor`) remembers facts you state about yourself (name, birth date, age, location, role, languages, current project, preferences, and explicit `"remember that ..."` notes) and uses them in every chat. Reuses existing Room v2 tables (`memory_facts`, `memory_facts_fts`, `preferences`) with zero schema migration.
+- **User messages only + privacy guard:** Extraction runs only on your own messages (never files, web pages, screen text, or model replies). `SensitiveDataGuard` blocks passwords, tokens/API keys, payment cards (including Luhn check), and government ID numbers (SSN, Aadhaar, PAN, passport, driver's license) from being saved automatically.
+- **Profile + bounded retrieval:** `MemoryContextBuilder` always sends a short profile (name, birth date with live computed age, and pinned facts) plus relevant unpinned facts within a fixed 900-character limit.
+- **Replace & Undo:** Newer facts replace older values for the same label (and a full birth date replaces any static age entry). Each automatic or manual save shows a **Memory saved** snackbar with **Undo** to restore the previous state.
+- **Memory manager screen:** Toggle memory on/off, inspect your profile summary with computed age, search/filter, add, edit, pin/unpin, delete, and export your saved memories as JSON (Save file or Share — zero broad storage permissions).
+
 ---
 
 ## Feature & Release Status
@@ -44,7 +52,7 @@ Primary reference device: **Xiaomi Mi 10T (Snapdragon 865, 8 GB physical LPDDR5 
 | **Light & Dark Themes + Adaptive Icon** | **Implemented** | Deep charcoal/navy foundation (`#0B1117` / `#111822` / `#16202C`) with restrained teal-green accent (`#2DB5A3` dark / `#0F766E` light), matching light palette, custom palm-and-AI-core adaptive launcher icon and 5-density mipmaps. |
 | **Online Search** | **Planned (Opt-in only)** | Not implemented yet. Offline-only mode defaults to `true`. |
 | **PDF / Document Selection Q&A** | **Planned** | Not implemented yet. Future scope will be strictly limited to user-selected documents with zero broad storage permissions. |
-| **Persistent AI Memory Auto-Injection** | **Deferred** | Defaults `OFF` in Chat (`injectMemoryContext = false`). Existing local notes remain on-device in Room. |
+| **Memory Across All Chats** | **Implemented (Phase 3)** | Defaults `ON` (`memory_enabled = true`). Deterministic user-only extraction + `"remember that ..."`, privacy guard against secrets/cards/IDs, birth date → live computed age, fact replacement with Undo, profile-first bounded prompt injection (900 chars), edit/pin/delete/export JSON in **Memory**. Reuses Room v2 tables. |
 | **LiteRT-LM Backend (`.task` / `.tflite`)** | **Deferred** | Isolated behind `LocalInferenceRuntime` (`RuntimeBackend.LITERT_LM`). `.task` models are blocked cleanly until a future release. |
 | **Accessibility-Based Device Control** | **Removed / Deferred** | `BIND_ACCESSIBILITY_SERVICE` removed from `AndroidManifest.xml`, `jarvis_accessibility_config.xml` deleted, `clickNodeByText` removed. Screen capture is removed from the main UI flow. |
 
@@ -148,6 +156,7 @@ Non-Robolectric unit tests (including Phase 1 catalog, fit, license, and cancel-
   --tests "com.example.JarvisArchitectureTest" \
   --tests "com.example.Phase1CatalogAndDownloadTest" \
   --tests "com.example.Phase2ModelSwitchingTest" \
+  --tests "com.example.Phase3MemoryAcrossChatsTest" \
   --tests "com.example.GgufHeaderReaderTest" \
   --tests "com.example.LlamaCppRuntimeAndLifecycleTest" \
   --tests "com.example.ResumableModelDownloaderTest"

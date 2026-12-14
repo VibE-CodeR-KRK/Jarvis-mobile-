@@ -18,6 +18,10 @@ import com.example.data.local.MessageEntity
 import com.example.data.repository.DownloadPreflightResult
 import com.example.data.repository.JarvisSampleCatalog
 import com.example.data.repository.MemoryRepository
+import com.example.data.repository.MemorySaveUndoToken
+import com.example.memory.MemoryContextBuilder
+import com.example.memory.MemoryProfileSummary
+import com.example.memory.UserMemoryExtractor
 import com.example.domain.model.AgentActionLog
 import com.example.domain.model.AgentStepStatus
 import com.example.domain.model.HardwareProfile
@@ -67,9 +71,12 @@ data class JarvisUiState(
     val isGenerating: Boolean = false,
     val isSwitchingModel: Boolean = false,
     val switchingToModelName: String? = null,
-    val injectMemoryContext: Boolean = false,
+    val injectMemoryContext: Boolean = true,
+    val memoryEnabled: Boolean = true,
     val attachScreenContext: Boolean = false,
     val memoryFacts: List<MemoryFactEntity> = emptyList(),
+    val allMemoryFacts: List<MemoryFactEntity> = emptyList(),
+    val memoryProfile: MemoryProfileSummary = MemoryProfileSummary(),
     val memorySearchQuery: String = "",
     val memoryCategoryFilter: String = "ALL",
     val agentLogs: List<AgentActionLog> = emptyList(),
@@ -98,11 +105,15 @@ private data class StreamingSlice(
     val streamingTps: Float = 0f,
 )
 
+data class MemorySavedNotice(
+    val message: String,
+    val undoTokens: List<MemorySaveUndoToken>,
+)
+
 private data class ChatAndFilterSlice(
     val selectedBackendFilter: RuntimeBackend? = null,
     val runtimeNotice: String? = null,
     val activeConversationId: String? = null,
-    val injectMemoryContext: Boolean = false,
     val attachScreenContext: Boolean = false,
     val memorySearchQuery: String = "",
     val memoryCategoryFilter: String = "ALL",
@@ -129,6 +140,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val pendingAutoLoadModelId = MutableStateFlow<String?>(null)
     private val _openChatEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
     val openChatEvents: SharedFlow<Unit> = _openChatEvents.asSharedFlow()
+    private val _memorySavedEvents = MutableSharedFlow<MemorySavedNotice>(extraBufferCapacity = 4)
+    val memorySavedEvents: SharedFlow<MemorySavedNotice> = _memorySavedEvents.asSharedFlow()
 
     private var generationJob: Job? = null
     private var stopJob: Job? = null
@@ -152,6 +165,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             memoryRepository.searchMemories(query)
         }
 
+    private val memoryListsFlow = combine(
+        filteredMemoriesFlow,
+        memoryRepository.memoryFacts,
+    ) { filtered, all ->
+        filtered to all
+    }
+
     private val coreDataFlow = combine(
         uiSlice,
         modelStorageRepository.models,
@@ -159,10 +179,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         runtimeManager.isGenerating,
         memoryRepository.conversations,
         activeMessagesFlow,
-        filteredMemoriesFlow,
+        memoryListsFlow,
         memoryRepository.preferencesMap,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
+        val memPair = values[6] as Pair<List<MemoryFactEntity>, List<MemoryFactEntity>>
         CoreStateBundle(
             slice = values[0] as ChatAndFilterSlice,
             models = values[1] as List<LocalModelSpec>,
@@ -170,7 +191,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             isGenerating = values[3] as Boolean,
             conversations = values[4] as List<ConversationEntity>,
             messages = values[5] as List<MessageEntity>,
-            memories = values[6] as List<MemoryFactEntity>,
+            memories = memPair.first,
+            allMemories = memPair.second,
             prefs = values[7] as Map<String, String>,
         )
     }
@@ -220,6 +242,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val requireConfirm = prefs[MemoryRepository.PREF_REQUIRE_AGENT_CONFIRM]?.toBooleanStrictOrNull() ?: true
         val darkTheme = prefs[MemoryRepository.PREF_DARK_THEME]?.toBooleanStrictOrNull() ?: true
         val kvQuant = prefs[MemoryRepository.PREF_KV_QUANT] ?: "Q8_0"
+        val memoryEnabled = prefs[MemoryRepository.PREF_MEMORY_ENABLED]?.toBooleanStrictOrNull() ?: true
 
         val resolvedModels = core.models.map { spec ->
             spec.copy(isLoaded = core.activeModel?.id == spec.id)
@@ -235,6 +258,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val filteredMemories = core.memories.filter { fact ->
             slice.memoryCategoryFilter == "ALL" || fact.category == slice.memoryCategoryFilter
         }
+        val memoryProfile = MemoryContextBuilder.buildProfileSummary(core.allMemories)
 
         JarvisUiState(
             models = resolvedModels,
@@ -256,9 +280,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             isGenerating = core.isGenerating,
             isSwitchingModel = slice.isSwitchingModel,
             switchingToModelName = slice.switchingToModelName,
-            injectMemoryContext = slice.injectMemoryContext,
+            injectMemoryContext = memoryEnabled,
+            memoryEnabled = memoryEnabled,
             attachScreenContext = slice.attachScreenContext,
             memoryFacts = filteredMemories,
+            allMemoryFacts = core.allMemories,
+            memoryProfile = memoryProfile,
             memorySearchQuery = slice.memorySearchQuery,
             memoryCategoryFilter = slice.memoryCategoryFilter,
             agentLogs = sys.audits,
@@ -404,7 +431,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleMemoryInjection() {
-        uiSlice.update { it.copy(injectMemoryContext = !it.injectMemoryContext) }
+        setMemoryEnabled(!uiState.value.memoryEnabled)
+    }
+
+    fun setMemoryEnabled(enabled: Boolean) = viewModelScope.launch {
+        memoryRepository.setPreference(MemoryRepository.PREF_MEMORY_ENABLED, enabled.toString())
     }
 
     fun toggleScreenContextAttachment() {
@@ -463,8 +494,45 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 isSimulatedRuntime = false,
             )
 
-            val memories = if (uiSlice.value.injectMemoryContext) {
-                memoryRepository.retrieveRelevantMemories(prompt, limit = 8)
+            val memoryEnabled = memoryRepository.preferencesMap.first()[MemoryRepository.PREF_MEMORY_ENABLED]
+                ?.toBooleanStrictOrNull() ?: true
+
+            // Extract facts ONLY from the USER's own message — never from screen text, files, web pages, or replies.
+            if (memoryEnabled) {
+                val extraction = UserMemoryExtractor.extract(prompt)
+                if (extraction.blockedExplicitSecret) {
+                    uiSlice.update {
+                        it.copy(
+                            runtimeNotice = "For your privacy, PALM didn't save that because it looked like a password, card, or ID number."
+                        )
+                    }
+                }
+                val savedTokens = mutableListOf<MemorySaveUndoToken>()
+                for (candidate in extraction.candidates) {
+                    val token = memoryRepository.upsertFactReplacingSameKey(
+                        category = candidate.category,
+                        keyLabel = candidate.keyLabel,
+                        content = candidate.content,
+                        sourceConversationId = convId,
+                        isPinned = candidate.isPinned,
+                        replaceAgeEntry = candidate.replacesAgeWhenBirthDateHasYear,
+                    )
+                    if (token != null) savedTokens.add(token)
+                }
+                if (savedTokens.isNotEmpty()) {
+                    val labelSummary = savedTokens.joinToString(", ") { it.savedFact.keyLabel }
+                    _memorySavedEvents.tryEmit(
+                        MemorySavedNotice(
+                            message = if (savedTokens.size == 1) "Memory saved: $labelSummary"
+                            else "Memory saved (${savedTokens.size}): $labelSummary",
+                            undoTokens = savedTokens,
+                        )
+                    )
+                }
+            }
+
+            val memories = if (memoryEnabled) {
+                memoryRepository.buildPromptMemoryContext(prompt)
             } else {
                 emptyList()
             }
@@ -842,12 +910,51 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         uiSlice.update { it.copy(memoryCategoryFilter = category) }
     }
 
-    fun addMemoryFact(category: String, keyLabel: String, content: String) {
+    fun addMemoryFact(category: String, keyLabel: String, content: String, isPinned: Boolean = false) {
         if (keyLabel.isBlank() || content.isBlank()) return
         viewModelScope.launch {
-            memoryRepository.addMemoryFact(category, keyLabel, content)
+            val token = memoryRepository.upsertFactReplacingSameKey(
+                category = category,
+                keyLabel = keyLabel,
+                content = content,
+                isPinned = isPinned,
+            )
+            if (token != null) {
+                _memorySavedEvents.tryEmit(
+                    MemorySavedNotice(
+                        message = "Memory saved: ${token.savedFact.keyLabel}",
+                        undoTokens = listOf(token),
+                    )
+                )
+            }
         }
     }
+
+    fun updateMemoryFact(
+        id: String,
+        category: String,
+        keyLabel: String,
+        content: String,
+        isPinned: Boolean,
+    ) {
+        if (keyLabel.isBlank() || content.isBlank()) return
+        viewModelScope.launch {
+            memoryRepository.updateMemoryFact(id, category, keyLabel, content, isPinned)
+        }
+    }
+
+    fun undoMemorySave(tokens: List<MemorySaveUndoToken>) {
+        if (tokens.isEmpty()) return
+        viewModelScope.launch {
+            tokens.asReversed().forEach { token ->
+                memoryRepository.undoMemorySave(token)
+            }
+            uiSlice.update { it.copy(runtimeNotice = "Memory change undone.") }
+        }
+    }
+
+    fun exportMemoriesJson(): String =
+        MemoryRepository.exportMemoriesAsJson(uiState.value.allMemoryFacts)
 
     fun toggleMemoryPin(id: String, currentPinned: Boolean) {
         viewModelScope.launch {
@@ -984,6 +1091,7 @@ private data class CoreStateBundle(
     val conversations: List<ConversationEntity>,
     val messages: List<MessageEntity>,
     val memories: List<MemoryFactEntity>,
+    val allMemories: List<MemoryFactEntity>,
     val prefs: Map<String, String>,
 )
 
