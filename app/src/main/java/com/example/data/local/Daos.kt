@@ -73,6 +73,9 @@ interface MemoryFactDao {
     @Query("SELECT * FROM memory_facts WHERE isPinned = 1 ORDER BY createdAt DESC LIMIT :limit")
     suspend fun getPinnedMemories(limit: Int = 5): List<MemoryFactEntity>
 
+    @Query("SELECT * FROM memory_facts ORDER BY isPinned DESC, createdAt DESC LIMIT :limit")
+    suspend fun getRecentMemories(limit: Int = 20): List<MemoryFactEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertMemory(memory: MemoryFactEntity)
 

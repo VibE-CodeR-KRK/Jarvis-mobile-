@@ -99,6 +99,43 @@ class JarvisArchitectureTest {
     }
 
     @Test
+    fun `retrieval filters stop words, includes unpinned user notes, and ranks user notes ahead of starter notes`() = runTest {
+        assertEquals(
+            "favorite* OR color*",
+            MemoryRepository.sanitizeFtsQueryForRetrieval("Do you know what my favorite color is?"),
+        )
+
+        val repo = MemoryRepository(
+            conversationDao = FakeConversationDao(),
+            memoryFactDao = FakeMemoryFactDao(),
+            preferenceDao = FakePreferenceDao(),
+            agentAuditDao = FakeAgentAuditDao(),
+        )
+        repo.ensureSeeded()
+        repo.addMemoryFact("FACT", "User Name", "Sam")
+        repo.addMemoryFact("PREFERENCE", "Favorite color", "Teal")
+
+        // Unrelated prompt in a new session still retrieves unpinned user-saved facts first
+        val generalHits = repo.retrieveRelevantMemories("Who am I?", limit = 5)
+        assertTrue(generalHits.any { it.keyLabel == "User Name" && it.content == "Sam" })
+        assertTrue(generalHits.any { it.keyLabel == "Favorite color" && it.content == "Teal" })
+        assertTrue(generalHits.first().id !in MemoryRepository.STARTER_MEMORY_IDS)
+
+        // Keyword question with stop words finds the matching note directly
+        val colorHits = repo.retrieveRelevantMemories("Do you know what my favorite color is?", limit = 5)
+        assertEquals("Favorite color", colorHits.first().keyLabel)
+
+        val prompt = com.example.runtime.LlamaCppInferenceRuntime.formatPrompt(
+            userPrompt = "What is my name?",
+            memories = generalHits,
+            screenContext = null,
+            templateHint = "<|im_start|>system",
+        )
+        assertTrue(prompt.contains("Saved notes and facts from the user"))
+        assertTrue(prompt.contains("User Name: Sam"))
+    }
+
+    @Test
     fun `memory repository seeds retrieves relevant memories persists audits and wipes cleanly`() = runTest {
         val repo = MemoryRepository(
             conversationDao = FakeConversationDao(),
@@ -225,7 +262,10 @@ private class FakeMemoryFactDao : MemoryFactDao {
         filterByTerms(facts.value, ftsQuery, limit)
 
     override suspend fun getPinnedMemories(limit: Int): List<MemoryFactEntity> =
-        facts.value.filter { it.isPinned }.take(limit)
+        facts.value.filter { it.isPinned }.sortedByDescending { it.createdAt }.take(limit)
+
+    override suspend fun getRecentMemories(limit: Int): List<MemoryFactEntity> =
+        facts.value.sortedWith(compareByDescending<MemoryFactEntity> { it.isPinned }.thenByDescending { it.createdAt }).take(limit)
 
     override suspend fun insertMemory(memory: MemoryFactEntity) {
         facts.value = facts.value.filterNot { it.id == memory.id } + memory

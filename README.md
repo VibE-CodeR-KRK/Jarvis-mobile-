@@ -18,6 +18,7 @@ Primary reference device: **Xiaomi Mi 10T (Snapdragon 865, 8 GB physical LPDDR5 
 - **Single-download offline exception:** Offline mode stays **ON** by default. Tapping download while offline asks **Allow this download?** and permits **only that download** without turning offline mode off.
 - **Multi-turn chat & longer replies (`PALM-fixes-1-3`):** Chat now includes earlier turns (trimming the oldest when they no longer fit), raises the reply token limit from 512 to 1024 with a `"continue"` notice when hit, and avoids dropping streamed reply text when the UI lags behind the model.
 - **Download cancel & streaming fixes:** Cancelling a download now runs inside `NonCancellable` with per-download tokens and `previousJob.cancelAndJoin()` so it always leaves a resumable `CANCELLED` state without overwriting a finished or newly resumed download. Streaming tokens attach at the outermost state layer so Room queries, permission IPC checks, and runtime policy updates never fire per token.
+- **Cross-session Local Notes fix:** Stop-word filtering in FTS retrieval, prioritizing user-saved notes ahead of seeded policy notes, falling back to recent unpinned notes (up to 8 per turn), stronger system-prompt framing for compact models, and reading the live `injectMemoryContext` flag directly when sending.
 
 ---
 

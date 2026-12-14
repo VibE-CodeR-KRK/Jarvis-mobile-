@@ -72,18 +72,29 @@ class MemoryRepository(
     }
 
     /**
-     * Retrieves relevant memory facts using Room FTS4 lexical match, falling back to pinned facts.
+     * Retrieves relevant memory facts using stop-word-filtered FTS4 match, followed by pinned
+     * user notes, recent unpinned user notes, and finally starter policy notes.
      */
-    suspend fun retrieveRelevantMemories(prompt: String, limit: Int = 5): List<MemoryFactEntity> {
-        val ftsQuery = sanitizeFtsQuery(prompt)
+    suspend fun retrieveRelevantMemories(prompt: String, limit: Int = 8): List<MemoryFactEntity> {
+        val ftsQuery = sanitizeFtsQueryForRetrieval(prompt)
         val matched = if (ftsQuery.isNotBlank()) {
             runCatching { memoryFactDao.queryRelevantMemoriesFts(ftsQuery, limit) }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
-        if (matched.size >= limit) return matched.take(limit)
-        val pinned = memoryFactDao.getPinnedMemories(limit)
-        return (matched + pinned).distinctBy { it.id }.take(limit)
+        val pinned = runCatching { memoryFactDao.getPinnedMemories(limit * 2) }.getOrDefault(emptyList())
+        val recent = runCatching { memoryFactDao.getRecentMemories(limit * 3) }.getOrDefault(emptyList())
+
+        val isStarter: (MemoryFactEntity) -> Boolean = { it.id in STARTER_MEMORY_IDS }
+        val userMatched = matched.filterNot(isStarter)
+        val userPinned = pinned.filterNot(isStarter)
+        val userRecent = recent.filterNot(isStarter)
+        val starterMatched = matched.filter(isStarter)
+        val starterPinned = pinned.filter(isStarter)
+
+        return (userMatched + userPinned + userRecent + starterMatched + starterPinned)
+            .distinctBy { it.id }
+            .take(limit)
     }
 
     suspend fun ensureSeeded() {
@@ -247,6 +258,16 @@ class MemoryRepository(
         const val PREF_MAX_MODEL_RAM_MB = "max_model_ram_mb"
         const val PREF_SEEDED_STARTER_MEMORIES = "seeded_starter_memories"
 
+        val STARTER_MEMORY_IDS = setOf("mem-device-policy", "mem-offline-policy")
+
+        private val RETRIEVAL_STOP_WORDS = setOf(
+            "the", "and", "for", "from", "with", "that", "this", "what", "who", "when",
+            "where", "why", "how", "does", "did", "can", "could", "will", "would", "should",
+            "have", "has", "had", "are", "was", "were", "you", "your", "about", "into",
+            "not", "but", "all", "any", "just", "know", "tell", "remember", "saved", "note",
+            "notes", "fact", "facts", "please", "give", "say", "use", "using", "there", "their",
+        )
+
         fun formatRelativeTimestamp(createdAt: Long): String {
             return runCatching {
                 android.text.format.DateUtils.getRelativeTimeSpanString(createdAt).toString()
@@ -267,6 +288,18 @@ class MemoryRepository(
                 .trim()
                 .split(Regex("\\s+"))
                 .filter { it.length >= 2 }
+                .distinct()
+                .take(6)
+            return if (tokens.isEmpty()) "" else tokens.joinToString(" OR ") { "${it}*" }
+        }
+
+        fun sanitizeFtsQueryForRetrieval(raw: String): String {
+            val tokens = raw
+                .lowercase()
+                .replace(Regex("[^a-z0-9_\\s]"), " ")
+                .trim()
+                .split(Regex("\\s+"))
+                .filter { it.length >= 3 && it !in RETRIEVAL_STOP_WORDS }
                 .distinct()
                 .take(6)
             return if (tokens.isEmpty()) "" else tokens.joinToString(" OR ") { "${it}*" }

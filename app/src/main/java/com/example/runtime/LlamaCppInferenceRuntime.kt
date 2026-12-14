@@ -319,7 +319,7 @@ class LlamaCppInferenceRuntime(
             val systemContext = buildString {
                 append("You are PALM, a private offline-first Android AI assistant.")
                 if (memories.isNotEmpty()) {
-                    append("\nRelevant local memory:\n")
+                    append("\nSaved notes and facts from the user (use these facts to answer accurately when relevant; never contradict them):\n")
                     memories.forEach { append("- ${it.keyLabel}: ${it.content}\n") }
                 }
                 if (screenContext != null && screenContext.isExplicitVisibleSession) {

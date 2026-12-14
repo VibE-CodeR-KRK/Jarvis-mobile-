@@ -457,8 +457,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 isSimulatedRuntime = false,
             )
 
-            val memories = if (state.injectMemoryContext) {
-                memoryRepository.retrieveRelevantMemories(prompt, limit = 5)
+            val memories = if (uiSlice.value.injectMemoryContext) {
+                memoryRepository.retrieveRelevantMemories(prompt, limit = 8)
             } else {
                 emptyList()
             }
