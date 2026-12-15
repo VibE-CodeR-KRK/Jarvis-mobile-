@@ -98,6 +98,9 @@ data class JarvisUiState(
     val hardwareProfile: HardwareProfile,
     val metricsTimeline: List<InferenceMetricsSnapshot> = emptyList(),
     val offlineOnly: Boolean = true,
+    val webSearchEnabled: Boolean = false,
+    val useWebSearchForNextMessage: Boolean = false,
+    val isSearchingWeb: Boolean = false,
     val autoUnloadMinutes: Int = 10,
     val contextWindow: Int = 4096,
     val maxModelRamMb: Int = 3800,
@@ -131,6 +134,8 @@ private data class ChatAndFilterSlice(
     val switchingToModelName: String? = null,
     val isProcessingAttachment: Boolean = false,
     val pendingAttachmentIds: Set<String> = emptySet(),
+    val useWebSearchForNextMessage: Boolean = false,
+    val isSearchingWeb: Boolean = false,
 )
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -145,6 +150,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val voiceController = app.voiceController
     private val screenController = app.screenController
     private val agentController = app.agentController
+    private val webSearchClient = app.webSearchClient
 
     private val uiSlice = MutableStateFlow(ChatAndFilterSlice())
     private val streamingSlice = MutableStateFlow(StreamingSlice())
@@ -267,6 +273,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val slice = core.slice
         val prefs = core.prefs
         val offlineOnly = prefs[MemoryRepository.PREF_OFFLINE_ONLY]?.toBooleanStrictOrNull() ?: true
+        val webSearchEnabled = prefs[MemoryRepository.PREF_WEB_SEARCH_ENABLED]?.toBooleanStrictOrNull() ?: false
         val autoUnloadMinutes = prefs[MemoryRepository.PREF_AUTO_UNLOAD_MINUTES]?.toIntOrNull() ?: 10
         val contextWindow = prefs[MemoryRepository.PREF_CONTEXT_WINDOW]?.toIntOrNull() ?: 4096
         val maxModelRamMb = prefs[MemoryRepository.PREF_MAX_MODEL_RAM_MB]?.toIntOrNull() ?: 3800
@@ -337,6 +344,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             hardwareProfile = sys.hardware,
             metricsTimeline = slice.metricsTimeline,
             offlineOnly = offlineOnly,
+            webSearchEnabled = webSearchEnabled,
+            useWebSearchForNextMessage = slice.useWebSearchForNextMessage,
+            isSearchingWeb = slice.isSearchingWeb,
             autoUnloadMinutes = autoUnloadMinutes,
             contextWindow = contextWindow,
             maxModelRamMb = maxModelRamMb,
@@ -520,8 +530,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             ""
         }
-        if (sentAttachmentIds.isNotEmpty()) {
-            uiSlice.update { it.copy(pendingAttachmentIds = it.pendingAttachmentIds - sentAttachmentIds) }
+        val shouldSearchWeb = state.useWebSearchForNextMessage && summaryPlanHintCheck(prompt).not()
+        if (sentAttachmentIds.isNotEmpty() || state.useWebSearchForNextMessage) {
+            uiSlice.update {
+                it.copy(
+                    pendingAttachmentIds = it.pendingAttachmentIds - sentAttachmentIds,
+                    useWebSearchForNextMessage = false,
+                )
+            }
         }
 
         val prevStopJob = stopJob
@@ -702,17 +718,47 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
+            val webSearchContext = if (shouldSearchWeb && summaryPlan == null && !shouldExplainNoVision) {
+                uiSlice.update { it.copy(isSearchingWeb = true) }
+                streamingSlice.value = StreamingSlice(streamingResponse = "Searching the web...", streamingTps = 0f)
+                try {
+                    when (val outcome = webSearchClient.search(prompt)) {
+                        is com.example.search.WebSearchOutcome.Success -> outcome.context
+                        is com.example.search.WebSearchOutcome.Empty -> {
+                            uiSlice.update {
+                                it.copy(runtimeNotice = "No web results found for this question. Answering offline.")
+                            }
+                            null
+                        }
+                        is com.example.search.WebSearchOutcome.Blocked -> {
+                            uiSlice.update { it.copy(runtimeNotice = outcome.reason) }
+                            null
+                        }
+                        is com.example.search.WebSearchOutcome.Failed -> {
+                            uiSlice.update { it.copy(runtimeNotice = outcome.reason) }
+                            null
+                        }
+                    }
+                } finally {
+                    uiSlice.update { it.copy(isSearchingWeb = false) }
+                    streamingSlice.value = StreamingSlice(streamingResponse = "", streamingTps = 0f)
+                }
+            } else {
+                null
+            }
+
             val fullText = StringBuilder()
             var lastTps = 0f
             var lastTtft = 0
             var totalTokens = 0
-            var sourceNote = when {
-                visionImage != null && !attachmentContext?.sourcesSummary.isNullOrBlank() ->
-                    "Used image (vision): ${visionImage.displayName} · ${attachmentContext?.sourcesSummary}"
-                visionImage != null ->
-                    "Used image (vision): ${visionImage.displayName}"
-                else -> attachmentContext?.sourcesSummary.orEmpty()
-            }
+            var sourceNote = listOfNotNull(
+                when {
+                    visionImage != null -> "Used image (vision): ${visionImage.displayName}"
+                    else -> null
+                },
+                attachmentContext?.sourcesSummary?.takeIf { it.isNotBlank() },
+                webSearchContext?.sourcesSummary?.takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
 
             var assistantSaved = false
             try {
@@ -803,6 +849,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         extraUserContext = unansweredUser,
                         attachmentContext = attachmentContext,
                         visionImage = visionImage,
+                        webSearchContext = webSearchContext,
                     ).collect { chunk ->
                         if (chunk.hitTokenLimit) {
                             uiSlice.update {
@@ -1504,8 +1551,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setOfflineOnly(enabled: Boolean) = viewModelScope.launch {
         memoryRepository.setPreference(MemoryRepository.PREF_OFFLINE_ONLY, enabled.toString())
         if (enabled) {
+            uiSlice.update { it.copy(useWebSearchForNextMessage = false) }
             runCatching { modelStorageRepository.cancelAllActiveDownloads() }
         }
+    }
+
+    fun setWebSearchEnabled(enabled: Boolean) = viewModelScope.launch {
+        memoryRepository.setPreference(MemoryRepository.PREF_WEB_SEARCH_ENABLED, enabled.toString())
+        if (!enabled) {
+            uiSlice.update { it.copy(useWebSearchForNextMessage = false) }
+        }
+    }
+
+    fun setUseWebSearchForNextMessage(enabled: Boolean) {
+        uiSlice.update { it.copy(useWebSearchForNextMessage = enabled) }
     }
 
     fun setAutoUnloadMinutes(minutes: Int) = viewModelScope.launch {
@@ -1533,6 +1592,9 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
+        internal fun summaryPlanHintCheck(prompt: String): Boolean =
+            DocumentChunker.isWholeFileSummaryRequest(prompt)
+
         internal fun resolveLastLoadedModelForReload(
             lastLoadedModelId: String?,
             models: List<LocalModelSpec>,

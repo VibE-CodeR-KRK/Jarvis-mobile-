@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ImageSearch
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
@@ -92,6 +93,7 @@ fun ChatScreen(
     onSendPrompt: (String) -> Unit,
     onStopGeneration: () -> Unit,
     onToggleMemoryInjection: () -> Unit,
+    onSetUseWebSearchForNextMessage: (Boolean) -> Unit,
     onOpenMemory: () -> Unit,
     onAttachDocument: (Uri) -> Unit,
     onAttachImageForOcr: (Uri) -> Unit,
@@ -110,6 +112,7 @@ fun ChatScreen(
     var offlineConfirmTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
     var inspectedAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
     var showChatFilesDialog by rememberSaveable { mutableStateOf(false) }
+    var showWebSearchConfirmDialog by rememberSaveable { mutableStateOf(false) }
     val pendingAttachments = remember(state.activeAttachments, state.pendingAttachmentIds) {
         state.activeAttachments.filter { it.id in state.pendingAttachmentIds }
     }
@@ -169,6 +172,46 @@ fun ChatScreen(
                 onStartOneTapDownload(target.id, true, true)
             },
             onDismiss = { offlineConfirmTarget = null },
+        )
+    }
+
+    if (showWebSearchConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showWebSearchConfirmDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Search the web once?") },
+            text = {
+                Text(
+                    text = buildString {
+                        append("Only the question you type for your next message will be sent over HTTPS to DuckDuckGo.\n\n")
+                        append("Your saved memories, chat history, and attached files stay on this phone.")
+                        if (state.offlineOnly) {
+                            append("\n\nOffline mode stays on after this lookup.")
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showWebSearchConfirmDialog = false
+                        onSetUseWebSearchForNextMessage(true)
+                    },
+                    modifier = Modifier.testTag("chat_web_search_confirm_allow"),
+                ) {
+                    Text("Allow once")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showWebSearchConfirmDialog = false },
+                    modifier = Modifier.testTag("chat_web_search_confirm_cancel"),
+                ) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 
@@ -522,6 +565,33 @@ fun ChatScreen(
                     label = { Text("Manage") },
                     modifier = Modifier.testTag("chat_open_memory_chip"),
                 )
+                FilterChip(
+                    selected = state.useWebSearchForNextMessage,
+                    onClick = {
+                        if (state.useWebSearchForNextMessage) {
+                            onSetUseWebSearchForNextMessage(false)
+                        } else if (state.offlineOnly || !state.webSearchEnabled) {
+                            showWebSearchConfirmDialog = true
+                        } else {
+                            onSetUseWebSearchForNextMessage(true)
+                        }
+                    },
+                    label = {
+                        Text(if (state.useWebSearchForNextMessage) "Web (next)" else "Web")
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Language,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    ),
+                    modifier = Modifier.testTag("chat_web_search_chip"),
+                )
                 if (state.activeAttachments.isNotEmpty()) {
                     FilterChip(
                         selected = true,
@@ -654,11 +724,17 @@ fun ChatScreen(
                             .padding(14.dp),
                     ) {
                         TelemetryPill(
-                            label = "THINKING · ${String.format(Locale.US, "%.1f", state.streamingTps)} tok/s",
+                            label = if (state.isSearchingWeb) {
+                                "SEARCHING WEB"
+                            } else {
+                                "THINKING · ${String.format(Locale.US, "%.1f", state.streamingTps)} tok/s"
+                            },
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = state.streamingResponse.ifBlank { "Thinking..." },
+                            text = state.streamingResponse.ifBlank {
+                                if (state.isSearchingWeb) "Searching the web..." else "Thinking..."
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
@@ -829,6 +905,7 @@ fun ChatScreen(
                         Text(
                             text = when {
                                 state.activeModel == null -> "Choose a model first..."
+                                state.useWebSearchForNextMessage -> "Ask a question to search the web..."
                                 pendingAttachments.isNotEmpty() -> "Ask about attached file..."
                                 else -> "Ask PALM..."
                             },

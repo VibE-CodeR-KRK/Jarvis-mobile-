@@ -36,6 +36,7 @@ import com.example.ui.components.SectionHeader
 fun SettingsScreen(
     state: JarvisUiState,
     onSetOfflineOnly: (Boolean) -> Unit,
+    onSetWebSearchEnabled: (Boolean) -> Unit,
     onSetAutoUnloadMinutes: (Int) -> Unit,
     onSetMaxModelRamMb: (Int) -> Unit,
     onSetDarkTheme: (Boolean) -> Unit,
@@ -102,10 +103,22 @@ fun SettingsScreen(
             HairlineCard {
                 ToggleRow(
                     title = "Offline mode",
-                    subtitle = "On by default. Keeps PALM offline unless you approve a single download.",
+                    subtitle = "On by default. Keeps PALM offline unless you approve a single download or web search.",
                     checked = state.offlineOnly,
                     onCheckedChange = onSetOfflineOnly,
                     testTag = "settings_offline_switch",
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                ToggleRow(
+                    title = "Web search (opt-in)",
+                    subtitle = if (state.offlineOnly) {
+                        "Off by default. Offline mode still asks before every lookup."
+                    } else {
+                        "Off by default. Sends only the question you tap Web for over HTTPS — never memories, chats, or files."
+                    },
+                    checked = state.webSearchEnabled,
+                    onCheckedChange = onSetWebSearchEnabled,
+                    testTag = "settings_web_search_switch",
                 )
                 Spacer(modifier = Modifier.height(14.dp))
                 ToggleRow(

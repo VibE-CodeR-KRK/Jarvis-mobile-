@@ -36,6 +36,8 @@ class JarvisApplication : Application() {
         private set
     lateinit var agentController: AgentExecutionController
         private set
+    lateinit var webSearchClient: com.example.search.WebSearchClient
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -66,6 +68,7 @@ class JarvisApplication : Application() {
         voiceController = OfflineVoiceController(this)
         screenController = ScreenIntelligenceController(this)
         agentController = AgentExecutionController(this)
+        webSearchClient = com.example.search.WebSearchClient()
     }
 
     override fun onTrimMemory(level: Int) {

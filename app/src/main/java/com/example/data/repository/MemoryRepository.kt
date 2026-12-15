@@ -169,6 +169,7 @@ class MemoryRepository(
                     PreferenceEntity(PREF_KV_QUANT, "Q8_0"),
                     PreferenceEntity(PREF_MAX_MODEL_RAM_MB, "3800"),
                     PreferenceEntity(PREF_MEMORY_ENABLED, "true"),
+                    PreferenceEntity(PREF_WEB_SEARCH_ENABLED, "false"),
                     PreferenceEntity(PREF_SEEDED_STARTER_MEMORIES, "true"),
                 )
             )
@@ -178,6 +179,9 @@ class MemoryRepository(
             }
             if (!existingPrefs.containsKey(PREF_MEMORY_ENABLED)) {
                 preferenceDao.upsertPreference(PreferenceEntity(PREF_MEMORY_ENABLED, "true"))
+            }
+            if (!existingPrefs.containsKey(PREF_WEB_SEARCH_ENABLED)) {
+                preferenceDao.upsertPreference(PreferenceEntity(PREF_WEB_SEARCH_ENABLED, "false"))
             }
         }
     }
@@ -383,6 +387,7 @@ class MemoryRepository(
         const val PREF_KV_QUANT = "kv_quant"
         const val PREF_MAX_MODEL_RAM_MB = "max_model_ram_mb"
         const val PREF_MEMORY_ENABLED = "memory_enabled"
+        const val PREF_WEB_SEARCH_ENABLED = "web_search_enabled"
         const val PREF_SEEDED_STARTER_MEMORIES = "seeded_starter_memories"
         const val PREF_LAST_LOADED_MODEL_ID = "last_loaded_model_id"
         const val PREF_VISION_MMPROJ_PATH = "vision_mmproj_path"

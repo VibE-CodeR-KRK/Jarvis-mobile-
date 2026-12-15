@@ -86,6 +86,7 @@ interface LocalInferenceRuntime {
         extraUserContext: List<String> = emptyList(),
         attachmentContext: AttachmentPromptContext? = null,
         visionImage: VisionImageInput? = null,
+        webSearchContext: com.example.search.WebSearchPromptContext? = null,
     ): Flow<InferenceChunk>
 
     companion object {

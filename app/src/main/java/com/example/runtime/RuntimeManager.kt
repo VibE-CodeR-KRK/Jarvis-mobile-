@@ -248,6 +248,7 @@ class RuntimeManager(
         extraUserContext: List<String> = emptyList(),
         attachmentContext: com.example.attachments.AttachmentPromptContext? = null,
         visionImage: VisionImageInput? = null,
+        webSearchContext: com.example.search.WebSearchPromptContext? = null,
     ): Flow<InferenceChunk> = flow {
         val session = lifecycleMutex.withLock {
             val model = _activeModel.value
@@ -277,6 +278,7 @@ class RuntimeManager(
                     extraUserContext = extraUserContext,
                     attachmentContext = attachmentContext,
                     visionImage = visionImage,
+                    webSearchContext = webSearchContext,
                 )
             )
         } finally {
