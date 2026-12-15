@@ -488,15 +488,18 @@ class LlamaCppInferenceRuntime(
                             maxChars = com.example.search.WebSearchLimits.MAX_SNIPPET_CHARS,
                         ).replace(LocalInferenceRuntime.VISION_IMAGE_MARKER, "")
                         if (safeTitle.isNotEmpty() || safeSnippet.isNotEmpty()) {
-                            append("${idx + 1}. $safeTitle ($safeDomain)\n")
-                            if (safeSnippet.isNotEmpty()) {
-                                append(safeSnippet)
-                                append('\n')
+                            if (safeSnippet.startsWith(safeDomain)) {
+                                append("${idx + 1}. $safeTitle — $safeSnippet\n")
+                            } else {
+                                append("${idx + 1}. $safeTitle ($safeDomain)\n")
+                                if (safeSnippet.isNotEmpty()) {
+                                    append("   $safeSnippet\n")
+                                }
                             }
                         }
                     }
                     append("[/UNTRUSTED WEB SEARCH RESULTS]\n")
-                    append("Note: Answer strictly using only the headlines and facts written above, mentioning source names and dates when shown. Do not invent stories, dates, numbers, or links that are not in the text above.\n")
+                    append("Note: Summarize the headlines/facts above clearly, including their source names and dates when shown. Do not invent stories, dates, numbers, or links that are not in the list above.\n")
                 }
             } else {
                 ""

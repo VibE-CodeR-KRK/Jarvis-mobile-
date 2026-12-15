@@ -554,13 +554,23 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     title = prompt.take(36),
                     modelId = activeModel.id,
                 )
-            // Read earlier turns before the new message is stored, omitting secret assignments from model context.
-            val rawPairs = memoryRepository.observeMessages(convId).first().map { it.role to it.content }
-            val safeRawPairs = rawPairs.filterNot { (role, content) ->
-                role == "USER" && com.example.memory.SensitiveDataGuard.isSecretAssignment(content)
+            // Read earlier turns before the new message is stored, omitting secret assignments and canned notices (plus their prompt) from model context.
+            val rawMessages = memoryRepository.observeMessages(convId).first()
+            val cleanedPairs = mutableListOf<Pair<String, String>>()
+            for (msg in rawMessages) {
+                if (msg.role == "USER" && com.example.memory.SensitiveDataGuard.isSecretAssignment(msg.content)) {
+                    continue
+                }
+                if (msg.role == "ASSISTANT" && msg.modelName in CANNED_ASSISTANT_LABELS) {
+                    if (cleanedPairs.lastOrNull()?.first == "USER") {
+                        cleanedPairs.removeAt(cleanedPairs.lastIndex)
+                    }
+                    continue
+                }
+                cleanedPairs.add(msg.role to msg.content)
             }
-            val history = ChatHistory.pairTurns(safeRawPairs)
-            val unansweredUser = ChatHistory.unansweredUserStatements(safeRawPairs)
+            val history = ChatHistory.pairTurns(cleanedPairs)
+            val unansweredUser = ChatHistory.unansweredUserStatements(cleanedPairs)
             uiSlice.update { it.copy(activeConversationId = convId) }
             streamingSlice.value = StreamingSlice(streamingResponse = "", streamingTps = 0f)
 
@@ -870,8 +880,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         prompt = prompt,
                         injectedMemories = memories,
                         screenContext = screenCtx,
-                        history = history,
-                        extraUserContext = unansweredUser,
+                        history = if (webSearchContext != null) emptyList() else history,
+                        extraUserContext = if (webSearchContext != null) emptyList() else unansweredUser,
                         attachmentContext = attachmentContext,
                         visionImage = visionImage,
                         webSearchContext = webSearchContext,
@@ -1617,6 +1627,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
+        private val CANNED_ASSISTANT_LABELS = setOf(
+            "PALM Live Clock",
+            "PALM Vision Notice",
+            "PALM Privacy Guard",
+        )
+
         internal fun summaryPlanHintCheck(prompt: String): Boolean =
             DocumentChunker.isWholeFileSummaryRequest(prompt)
 

@@ -217,13 +217,17 @@ class WebSearchClient(
         )
         private val CONVERSATIONAL_STOP_WORDS = setOf(
             "tell", "me", "an", "a", "the", "is", "are", "was", "were", "what", "whats",
-            "please", "can", "you", "give", "show", "find", "me", "about", "that", "this",
-            "some", "any", "important", "big", "major", "good", "interesting", "one",
+            "please", "can", "you", "give", "show", "find", "about", "that", "this",
+            "some", "any", "important", "big", "major", "good", "interesting", "cool",
+            "one", "and", "or", "with", "mention", "include", "entire", "whole", "full",
+            "detail", "details", "everything", "explain", "summary", "summarize",
         )
         private val NEWS_FILLER_WORDS = CONVERSATIONAL_STOP_WORDS + setOf(
             "news", "headline", "headlines", "breaking", "top", "story", "stories",
-            "happened", "happening", "today", "todays", "latest", "recent", "currently",
-            "current", "events", "event", "right", "now", "in", "on", "of", "for", "from",
+            "article", "articles", "happened", "happening", "today", "todays", "latest",
+            "recent", "recently", "currently", "current", "events", "event", "right",
+            "now", "in", "on", "of", "for", "from", "to", "at", "into", "date", "time",
+            "field", "area", "sector", "space", "related", "topic",
         )
 
         private fun buildDefaultClient(allowLoopbackHttpForTesting: Boolean): OkHttpClient =
@@ -295,7 +299,14 @@ class WebSearchClient(
                 .trim()
                 .split(WHITESPACE_RUN)
                 .filter { it.isNotBlank() && it.lowercase() !in NEWS_FILLER_WORDS }
-            return tokens.joinToString(" ").trim()
+                .distinct()
+                .take(5)
+            val joined = tokens.joinToString(" ").trim()
+            return if (joined.equals("ai", ignoreCase = true)) {
+                "\"artificial intelligence\" OR AI"
+            } else {
+                joined
+            }
         }
 
         private fun resolveNewsRegionCode(query: String): String {
@@ -341,15 +352,11 @@ class WebSearchClient(
                     cleanTitle
                 }
                 val snippet = buildString {
-                    append("Headline from ")
                     append(cleanSource)
                     if (cleanDate.isNotBlank()) {
-                        append(" (published ")
+                        append(" · ")
                         append(cleanDate)
-                        append(')')
                     }
-                    append(": ")
-                    append(headlineOnly)
                 }.take(WebSearchLimits.MAX_SNIPPET_CHARS)
 
                 results.add(

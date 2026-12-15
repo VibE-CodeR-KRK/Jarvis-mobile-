@@ -49,6 +49,16 @@ object UserMemoryExtractor {
         "something", "anything", "everything", "nothing", "someone", "anyone",
         "every", "each", "morning", "afternoon", "evening", "night",
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+        "noon", "midnight", "weekend", "weekday", "dawn", "dusk", "early", "late",
+        "sometime", "anytime", "shortly", "immediately", "right", "away", "daily",
+        "weekly", "monthly", "actually", "literally", "seriously", "totally", "really",
+        "call", "text", "ring", "ping", "email", "message", "dm", "notify", "alert",
+        "remind", "wake", "meet", "visit", "help", "check", "send", "tell", "ask",
+        "show", "find", "start", "starts", "stop", "wait", "hold", "stay", "leave",
+        "come", "go", "get", "give", "take", "make", "let", "keep", "try", "know",
+        "need", "want", "save", "open", "close", "run", "read", "write", "finish",
+        "finishes", "download", "update", "build", "fix", "crazy", "silly", "stupid",
+        "weird", "boss", "bro", "dude", "mate", "friend", "sir", "madam",
     )
 
     private val EXPLICIT_REMEMBER_REGEX = Regex(
@@ -56,9 +66,14 @@ object UserMemoryExtractor {
         RegexOption.IGNORE_CASE,
     )
 
-    private val NAME_REGEX = Regex(
-        "\\b(?:my\\s+name\\s+is|call\\s+me)\\s+([A-Za-z][A-Za-z'\\-]{1,24}(?:\\s+[A-Za-z][A-Za-z'\\-]{1,24})?)",
+    private val MY_NAME_IS_REGEX = Regex(
+        "\\bmy\\s+name\\s+is\\s+([A-Za-z][A-Za-z'\\-]{1,24}(?:\\s+[A-Za-z][A-Za-z'\\-]{1,24})?)",
         RegexOption.IGNORE_CASE,
+    )
+
+    // Case-sensitive on the name capture so "call me tomorrow / right away / help" never match.
+    private val CALL_ME_REGEX = Regex(
+        "\\b(?i:call\\s+me)\\s+([A-Z][a-zA-Z'\\-]{1,24}(?:\\s+[A-Z][a-zA-Z'\\-]{1,24})?)",
     )
 
     private val I_AM_NAME_REGEX = Regex(
@@ -184,16 +199,25 @@ object UserMemoryExtractor {
         val found = mutableListOf<ExtractedMemoryCandidate>()
 
         // 1. Name
-        NAME_REGEX.find(sentence)?.let { m ->
-            val rawName = trimTrailingFiller(m.groupValues[1])
-            val tokens = rawName.split(Regex("\\s+")).filter { it.isNotBlank() }
-            val valid = tokens.isNotEmpty() && tokens.first().lowercase(Locale.US) !in NON_NAME_WORDS
-            if (valid && rawName.length in 2..40) {
+        val nameMatch = MY_NAME_IS_REGEX.find(sentence)?.let { it to false }
+            ?: CALL_ME_REGEX.find(sentence)?.let { it to true }
+        nameMatch?.let { (m, requireCapitalized) ->
+            val rawCandidate = trimTrailingFiller(m.groupValues[1])
+            val tokens = rawCandidate
+                .split(Regex("\\s+"))
+                .filter { it.isNotBlank() }
+                .takeWhile { token ->
+                    val lower = token.lowercase(Locale.US).trimEnd(',', '.')
+                    val capOk = !requireCapitalized || token.first().isUpperCase()
+                    capOk && lower !in NON_NAME_WORDS
+                }
+            val cleanName = tokens.joinToString(" ").trim()
+            if (tokens.isNotEmpty() && cleanName.length in 2..40) {
                 found.add(
                     ExtractedMemoryCandidate(
                         category = "FACT",
                         keyLabel = KEY_USER_NAME,
-                        content = titleCaseWords(rawName),
+                        content = titleCaseWords(cleanName),
                         isPinned = true,
                     )
                 )

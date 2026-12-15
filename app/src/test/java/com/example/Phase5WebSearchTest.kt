@@ -221,6 +221,14 @@ class Phase5WebSearchTest {
     fun newsHelpers_detectGeneralNewsStripFillerAndPickFreshness() {
         assertTrue(WebSearchClient.isNewsQuery("tell me an important news that happened today"))
         assertEquals("", WebSearchClient.extractNewsTopicKeywords("tell me an important news that happened today"))
+        assertEquals(
+            "\"artificial intelligence\" OR AI",
+            WebSearchClient.extractNewsTopicKeywords("tell me an interesting news that happened today in the field of ai"),
+        )
+        assertEquals(
+            "\"artificial intelligence\" OR AI",
+            WebSearchClient.extractNewsTopicKeywords("tell me a interesting news in the ai field that happened today and mention the date tell me the entire news"),
+        )
         assertEquals("ISRO", WebSearchClient.extractNewsTopicKeywords("latest news about ISRO today"))
         assertEquals("d", WebSearchClient.resolveDuckDuckGoFreshness("what happened today"))
         assertEquals("w", WebSearchClient.resolveDuckDuckGoFreshness("latest kotlin updates"))
@@ -254,7 +262,7 @@ class Phase5WebSearchTest {
     }
 
     @Test
-    fun liveClockHelper_answersExactDateTimeInIndiaAndIgnoresHistoricalQuestions() {
+    fun liveClockHelper_answersExactDateTimeInIndiaAndIgnoresNewsAndHistoricalQuestions() {
         // 2026-12-15T10:47:00Z = 2026-12-15 16:17 IST (UTC+05:30)
         val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
             set(2026, java.util.Calendar.DECEMBER, 15, 10, 47, 0)
@@ -270,6 +278,22 @@ class Phase5WebSearchTest {
         assertTrue(answer.text.contains("15 December 2026"))
         assertTrue(answer.text.contains("+05:30"))
 
+        assertNotNull(com.example.search.LiveClockHelper.tryAnswerDateTime("what is the time in India rn", nowMs = cal.timeInMillis))
+        assertNotNull(com.example.search.LiveClockHelper.tryAnswerDateTime("whats todays date", nowMs = cal.timeInMillis))
+
+        // Regression tests from device screenshots: never hijack news/AI questions!
+        assertNull(
+            com.example.search.LiveClockHelper.tryAnswerDateTime(
+                "tell me a interesting news in the ai field that happened today and mention the date tell me the entire news",
+                nowMs = cal.timeInMillis,
+            )
+        )
+        assertNull(
+            com.example.search.LiveClockHelper.tryAnswerDateTime(
+                "tell me an interesting news that happened today in the field of ai",
+                nowMs = cal.timeInMillis,
+            )
+        )
         assertNull(com.example.search.LiveClockHelper.tryAnswerDateTime("what is the release date of Android 16"))
         assertNull(com.example.search.LiveClockHelper.tryAnswerDateTime("explain time complexity in algorithms"))
     }

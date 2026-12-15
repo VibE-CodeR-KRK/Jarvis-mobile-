@@ -12,13 +12,13 @@ object LiveClockHelper {
         val sourceNote: String,
     )
 
-    private val DATE_OR_TIME_QUESTION_REGEX = Regex(
-        pattern = "\\b(what(?:'?s|\\s+is)|tell\\s+me|give\\s+me|current|exact|today'?s?)\\b.{0,30}\\b(date|time|day\\s+is\\s+it|day\\s+of\\s+the\\s+week)\\b",
+    private val PURE_TIME_OR_DATE_REGEX = Regex(
+        pattern = "^(?:hey\\s+|hi\\s+|please\\s+)?(?:what(?:'?s|\\s+is)|tell\\s+me|give\\s+me|show\\s+me)?\\s*(?:the\\s+|today'?s?\\s+|current\\s+|exact\\s+)*(?:date\\s+and\\s+time|time\\s+and\\s+date|date|time|day\\s+(?:is\\s+it|of\\s+the\\s+week))\\b.*$",
         option = RegexOption.IGNORE_CASE,
     )
 
-    private val EXCLUDED_HISTORICAL_REGEX = Regex(
-        pattern = "\\b(release\\s+date|due\\s+date|birth\\s*date|expiration|expiry|deadline|start\\s+date|end\\s+date|screen\\s+time|run\\s*time|response\\s+time|time\\s+complexity|space\\s+time|time\\s+travel|in\\s+19\\d\\d|in\\s+20[01]\\d|in\\s+202[0-5])\\b",
+    private val NON_CLOCK_INTENT_REGEX = Regex(
+        pattern = "\\b(news|headline|headlines|story|stories|article|articles|happened|happening|weather|forecast|temperature|score|match|price|stock|market|crypto|bitcoin|mention|entire|whole|full|detail|details|explain|summarize|summarise|summary|field|industry|release\\s+date|due\\s+date|birth\\s*date|expiration|expiry|deadline|start\\s+date|end\\s+date|screen\\s+time|run\\s*time|response\\s+time|time\\s+complexity|space\\s+time|time\\s+travel|in\\s+19\\d\\d|in\\s+20[01]\\d|in\\s+202[0-5]|ai|artificial\\s+intelligence)\\b",
         option = RegexOption.IGNORE_CASE,
     )
 
@@ -58,8 +58,8 @@ object LiveClockHelper {
     }
 
     /**
-     * Answers direct current date/time questions accurately from the device clock
-     * so small on-device models never hallucinate outdated years or malformed times.
+     * Answers short, pure current date/time questions accurately from the device clock
+     * without hijacking news, weather, or general knowledge queries that merely mention "today" or "date".
      */
     fun tryAnswerDateTime(
         rawPrompt: String,
@@ -67,10 +67,11 @@ object LiveClockHelper {
         defaultTimeZone: TimeZone = TimeZone.getDefault(),
         locale: Locale = Locale.US,
     ): DirectClockAnswer? {
-        val trimmed = rawPrompt.trim()
-        if (trimmed.isEmpty() || trimmed.length > 120) return null
-        if (EXCLUDED_HISTORICAL_REGEX.containsMatchIn(trimmed)) return null
-        if (!DATE_OR_TIME_QUESTION_REGEX.containsMatchIn(trimmed)) return null
+        val trimmed = rawPrompt.trim().replace(Regex("[?!.]+$"), "").trim()
+        if (trimmed.isEmpty() || trimmed.length > 65) return null
+        if (trimmed.split(Regex("\\s+")).size > 12) return null
+        if (NON_CLOCK_INTENT_REGEX.containsMatchIn(trimmed)) return null
+        if (!PURE_TIME_OR_DATE_REGEX.containsMatchIn(trimmed)) return null
 
         val matchedTz = NAMED_TIMEZONES.firstOrNull { (regex, _) -> regex.containsMatchIn(trimmed) }?.second
         val targetTz = if (matchedTz != null) TimeZone.getTimeZone(matchedTz.first) else defaultTimeZone

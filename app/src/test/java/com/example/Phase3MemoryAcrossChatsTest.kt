@@ -91,6 +91,16 @@ class Phase3MemoryAcrossChatsTest {
             "call me tomorrow",
             "call me when you are free",
             "call me when the download finishes",
+            "Call me Tomorrow",
+            "Call me Monday",
+            "call me right away",
+            "call me immediately",
+            "call me sometime",
+            "Call me Noon",
+            "Call me Check the build",
+            "call me sam",
+            "call me crazy",
+            "call me back later",
         )
         ignored.forEach { msg ->
             val extracted = UserMemoryExtractor.extract(msg).candidates
@@ -103,8 +113,23 @@ class Phase3MemoryAcrossChatsTest {
         val sam = UserMemoryExtractor.extract("Call me Sam").candidates
         assertEquals("Sam", sam.firstOrNull { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME }?.content)
 
+        val lowerCall = UserMemoryExtractor.extract("call me Sam").candidates
+        assertEquals("Sam", lowerCall.firstOrNull { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME }?.content)
+
+        val fullName = UserMemoryExtractor.extract("Call me Sam Patel").candidates
+        assertEquals("Sam Patel", fullName.firstOrNull { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME }?.content)
+
         val samTomorrow = UserMemoryExtractor.extract("Call me Sam tomorrow").candidates
         assertEquals("Sam", samTomorrow.firstOrNull { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME }?.content)
+
+        val samWhen = UserMemoryExtractor.extract("Call me Sam When you can").candidates
+        assertEquals("Sam", samWhen.firstOrNull { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME }?.content)
+
+        val myNameSam = UserMemoryExtractor.extract("My name is Sam").candidates
+        assertEquals("Sam", myNameSam.firstOrNull { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME }?.content)
+
+        val myNameLower = UserMemoryExtractor.extract("my name is sam").candidates
+        assertEquals("Sam", myNameLower.firstOrNull { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME }?.content)
     }
 
     @Test
