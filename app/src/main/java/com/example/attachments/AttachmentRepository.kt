@@ -213,8 +213,9 @@ class AttachmentRepository(
         val attachments = attachmentDao.getAttachmentsForConversation(conversationId)
         if (attachments.isEmpty()) return@withContext null
         val byId = attachments.associateBy { it.id }
+        val latest = attachments.last()
 
-        val ftsQuery = MemoryRepository.sanitizeFtsQueryForRetrieval(prompt)
+        val ftsQuery = sanitizeAttachmentSearchQuery(prompt)
         val matched = if (ftsQuery.isNotBlank()) {
             runCatching {
                 attachmentDao.searchChunksFts(
@@ -223,15 +224,27 @@ class AttachmentRepository(
                     limit = AttachmentLimits.PROMPT_MAX_CHUNKS * 2,
                 )
             }.getOrDefault(emptyList())
+                .sortedWith(
+                    compareByDescending<DocumentChunkEntity> { it.attachmentId == latest.id }
+                        .thenBy { it.chunkIndex }
+                )
         } else {
             emptyList()
         }
 
         val fallback = if (matched.isEmpty()) {
-            attachmentDao.getChunksForConversation(
-                conversationId = conversationId,
+            val latestChunks = attachmentDao.getChunksForAttachment(
+                attachmentId = latest.id,
                 limit = AttachmentLimits.PROMPT_MAX_CHUNKS,
             )
+            if (latestChunks.isNotEmpty()) {
+                latestChunks
+            } else {
+                attachmentDao.getChunksForConversation(
+                    conversationId = conversationId,
+                    limit = AttachmentLimits.PROMPT_MAX_CHUNKS,
+                )
+            }
         } else {
             emptyList()
         }
@@ -253,6 +266,36 @@ class AttachmentRepository(
             )
         }
         DocumentChunker.buildPromptContext(promptChunks)
+    }
+
+    companion object {
+        private val GENERIC_ATTACHMENT_WORDS = setOf(
+            "see", "look", "read", "check", "open", "show", "view", "find",
+            "file", "files", "attached", "attachment", "attachments",
+            "document", "documents", "doc", "docx", "pdf", "text",
+            "image", "images", "photo", "photos", "picture", "pictures", "pic", "pics", "screenshot",
+            "inside", "content", "contents", "whats", "explain", "describe",
+            "analyze", "analyse", "review", "summary", "summarize", "summarise",
+            "overview", "mean", "means", "mate", "bro", "pls", "plz", "help", "here", "this", "that",
+        )
+
+        /**
+         * Strips generic file-reference words ("see this file", "what's in this image")
+         * so FTS4 only runs for specific topic keywords and generic prompts cleanly fall
+         * back to the start of the most recently attached file.
+         */
+        fun sanitizeAttachmentSearchQuery(raw: String): String {
+            val base = MemoryRepository.sanitizeFtsQueryForRetrieval(raw)
+            if (base.isBlank()) return ""
+            val kept = base
+                .split(" OR ")
+                .map { it.trim() }
+                .filter { token ->
+                    val plain = token.removeSuffix("*").lowercase()
+                    plain.length >= 3 && plain !in GENERIC_ATTACHMENT_WORDS
+                }
+            return kept.joinToString(" OR ")
+        }
     }
 
     /**

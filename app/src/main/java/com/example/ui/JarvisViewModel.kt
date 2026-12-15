@@ -70,6 +70,7 @@ data class JarvisUiState(
     val activeConversationId: String? = null,
     val activeMessages: List<MessageEntity> = emptyList(),
     val activeAttachments: List<AttachmentEntity> = emptyList(),
+    val pendingAttachmentIds: Set<String> = emptySet(),
     val isProcessingAttachment: Boolean = false,
     val isVisionReady: Boolean = false,
     val visionMmprojName: String? = null,
@@ -129,6 +130,7 @@ private data class ChatAndFilterSlice(
     val isSwitchingModel: Boolean = false,
     val switchingToModelName: String? = null,
     val isProcessingAttachment: Boolean = false,
+    val pendingAttachmentIds: Set<String> = emptySet(),
 )
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -309,6 +311,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             activeConversationId = resolvedConvId,
             activeMessages = core.messages,
             activeAttachments = core.attachments,
+            pendingAttachmentIds = slice.pendingAttachmentIds.intersect(core.attachments.mapTo(HashSet()) { it.id }),
             isProcessingAttachment = slice.isProcessingAttachment,
             isVisionReady = isVisionReady,
             visionMmprojName = visionMmprojName,
@@ -453,7 +456,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectConversation(conversationId: String) {
-        uiSlice.update { it.copy(activeConversationId = conversationId) }
+        uiSlice.update { it.copy(activeConversationId = conversationId, pendingAttachmentIds = emptySet()) }
     }
 
     fun createNewConversation() {
@@ -464,7 +467,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 title = "Local Session #$nextNumber",
                 modelId = activeModelId,
             )
-            uiSlice.update { it.copy(activeConversationId = id) }
+            uiSlice.update { it.copy(activeConversationId = id, pendingAttachmentIds = emptySet()) }
         }
     }
 
@@ -481,10 +484,22 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun sendPrompt(rawPrompt: String, attachScreenContextOverride: Boolean? = null) {
-        val prompt = rawPrompt.trim()
-        if (prompt.isEmpty() || uiState.value.isGenerating || uiState.value.isSwitchingModel) return
-
         val state = uiState.value
+        val pendingAttachments = state.activeAttachments.filter { it.id in state.pendingAttachmentIds }
+        val typedPrompt = rawPrompt.trim()
+        val prompt = when {
+            typedPrompt.isNotEmpty() -> typedPrompt
+            pendingAttachments.isNotEmpty() -> {
+                val hasImage = pendingAttachments.any {
+                    val k = AttachmentKind.fromStorage(it.kind)
+                    k == AttachmentKind.IMAGE_OCR || k == AttachmentKind.IMAGE_VISION
+                }
+                if (hasImage) "What is in this image?" else "What is in this file?"
+            }
+            else -> ""
+        }
+        if (prompt.isEmpty() || state.isGenerating || state.isSwitchingModel) return
+
         val activeModel = state.activeModel
         if (activeModel == null) {
             uiSlice.update {
@@ -497,6 +512,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             return
+        }
+
+        val sentAttachmentIds = pendingAttachments.mapTo(HashSet()) { it.id }
+        val userAttachmentNote = if (pendingAttachments.isNotEmpty()) {
+            "Attached: " + pendingAttachments.joinToString(", ") { it.displayName }
+        } else {
+            ""
+        }
+        if (sentAttachmentIds.isNotEmpty()) {
+            uiSlice.update { it.copy(pendingAttachmentIds = it.pendingAttachmentIds - sentAttachmentIds) }
         }
 
         val prevStopJob = stopJob
@@ -533,6 +558,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 ttftMs = 0,
                 tokenCount = prompt.split(" ").size,
                 isSimulatedRuntime = false,
+                sourceNote = userAttachmentNote,
             )
 
             val memoryEnabled = memoryRepository.preferencesMap.first()[MemoryRepository.PREF_MEMORY_ENABLED]
@@ -613,7 +639,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 null
             }
-            val visionImage = if (summaryPlan == null && state.isVisionReady) {
+            val liveVisionReady = runtimeManager.isVisionReady.value
+            val visionImage = if (summaryPlan == null && liveVisionReady) {
                 val latestImg = attachmentRepository.getAttachments(convId)
                     .lastOrNull {
                         val k = AttachmentKind.fromStorage(it.kind)
@@ -631,6 +658,48 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 }
             } else {
                 null
+            }
+
+            val sentVisionOnlyImage = pendingAttachments.any {
+                AttachmentKind.fromStorage(it.kind) == AttachmentKind.IMAGE_VISION
+            }
+            val sentTextDocument = pendingAttachments.any {
+                val k = AttachmentKind.fromStorage(it.kind)
+                k == AttachmentKind.TEXT || k == AttachmentKind.PDF || k == AttachmentKind.DOCX
+            }
+            val hasOcrChunks = attachmentContext?.chunks?.any {
+                it.kind == AttachmentKind.IMAGE_OCR
+            } == true
+            val shouldExplainNoVision = visionImage == null &&
+                summaryPlan == null &&
+                (
+                    sentVisionOnlyImage ||
+                        (
+                            !hasOcrChunks &&
+                                !sentTextDocument &&
+                                com.example.runtime.LlamaCppInferenceRuntime.isVisualImageQuestionWithoutImage(prompt)
+                            )
+                    )
+            if (shouldExplainNoVision) {
+                val explanation = "I can't see images with this model right now because no vision add-on (mmproj) is loaded.\n\n" +
+                    "• To read text inside a photo or screenshot offline, tap + → Read text from image.\n" +
+                    "• To describe photos visually, import a matching vision add-on (mmproj) in Models."
+                memoryRepository.appendMessage(
+                    conversationId = convId,
+                    role = "ASSISTANT",
+                    content = explanation,
+                    modelName = "PALM Vision Notice",
+                    backendName = activeModel.compatibleBackend.displayName,
+                    tokensPerSec = 0f,
+                    ttftMs = 0,
+                    tokenCount = 0,
+                    isSimulatedRuntime = false,
+                )
+                if (generationJob === currentJob) {
+                    generationJob = null
+                    streamingSlice.value = StreamingSlice()
+                }
+                return@launch
             }
 
             val fullText = StringBuilder()
@@ -1207,7 +1276,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     onSuccess = { att ->
                         val partialPrefix = if (att.isPartiallyRead) "Partly read: " else "Attached "
                         uiSlice.update {
-                            it.copy(runtimeNotice = "$partialPrefix${att.displayName}. ${att.statusNote}")
+                            it.copy(
+                                pendingAttachmentIds = it.pendingAttachmentIds + att.id,
+                                runtimeNotice = "$partialPrefix${att.displayName}. Tap Send to share it with the chat.",
+                            )
                         }
                     },
                     onFailure = { err ->
@@ -1228,15 +1300,24 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             uiSlice.update { it.copy(isProcessingAttachment = true) }
             try {
                 val convId = ensureActiveConversationId()
-                val visionReady = uiState.value.isVisionReady
+                val visionReady = runtimeManager.isVisionReady.value
                 attachmentRepository.attachImageForOcr(
                     conversationId = convId,
                     uri = uri,
                     allowVisionWithoutText = visionReady,
                 ).fold(
                     onSuccess = { att ->
-                        val label = if (visionReady) "Attached ${att.displayName} (ready for visual chat)" else "Attached ${att.displayName} (${att.statusNote})"
-                        uiSlice.update { it.copy(runtimeNotice = label) }
+                        val label = if (visionReady) {
+                            "Attached ${att.displayName} (ready for visual chat). Tap Send."
+                        } else {
+                            "Attached ${att.displayName} (${att.statusNote}). Tap Send."
+                        }
+                        uiSlice.update {
+                            it.copy(
+                                pendingAttachmentIds = it.pendingAttachmentIds + att.id,
+                                runtimeNotice = label,
+                            )
+                        }
                     },
                     onFailure = { err ->
                         uiSlice.update {
@@ -1309,6 +1390,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun removeAttachment(attachmentId: String) {
         viewModelScope.launch {
+            uiSlice.update { it.copy(pendingAttachmentIds = it.pendingAttachmentIds - attachmentId) }
             val removed = attachmentRepository.removeAttachment(attachmentId)
             if (removed) {
                 uiSlice.update { it.copy(runtimeNotice = "Attachment removed from this chat.") }
@@ -1350,6 +1432,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             uiSlice.update {
                 it.copy(
                     activeConversationId = null,
+                    pendingAttachmentIds = emptySet(),
                     runtimeNotice = "Wiped conversations, attachments, memory facts, and logs.",
                 )
             }

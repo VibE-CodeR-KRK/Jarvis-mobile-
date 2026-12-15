@@ -109,6 +109,10 @@ fun ChatScreen(
     var showAttachMenu by rememberSaveable { mutableStateOf(false) }
     var offlineConfirmTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
     var inspectedAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
+    var showChatFilesDialog by rememberSaveable { mutableStateOf(false) }
+    val pendingAttachments = remember(state.activeAttachments, state.pendingAttachmentIds) {
+        state.activeAttachments.filter { it.id in state.pendingAttachmentIds }
+    }
     val listState = rememberLazyListState()
 
     val documentPickerLauncher = rememberLauncherForActivityResult(
@@ -215,6 +219,72 @@ fun ChatScreen(
                     modifier = Modifier.testTag("attachment_info_remove"),
                 ) {
                     Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
+        )
+    }
+
+    if (showChatFilesDialog) {
+        AlertDialog(
+            onDismissRequest = { showChatFilesDialog = false },
+            title = { Text("Files in this chat") },
+            text = {
+                if (state.activeAttachments.isEmpty()) {
+                    Text(
+                        text = "No files attached to this chat.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        state.activeAttachments.forEach { att ->
+                            val kind = AttachmentKind.fromStorage(att.kind)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        showChatFilesDialog = false
+                                        inspectedAttachment = att
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = att.displayName,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = kind.displayLabel + if (att.isPartiallyRead) " · Partly read" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (att.isPartiallyRead) CautionAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveAttachment(att.id) },
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Remove ${att.displayName}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChatFilesDialog = false }) {
+                    Text("Done")
                 }
             },
         )
@@ -452,6 +522,25 @@ fun ChatScreen(
                     label = { Text("Manage") },
                     modifier = Modifier.testTag("chat_open_memory_chip"),
                 )
+                if (state.activeAttachments.isNotEmpty()) {
+                    FilterChip(
+                        selected = true,
+                        onClick = { showChatFilesDialog = true },
+                        label = { Text("Files (${state.activeAttachments.size})") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.AttachFile,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
+                        modifier = Modifier.testTag("chat_files_chip"),
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(6.dp))
         }
@@ -579,7 +668,7 @@ fun ChatScreen(
         }
 
         if (!showFirstLaunchSetup) {
-            if (state.isProcessingAttachment || state.activeAttachments.isNotEmpty()) {
+            if (state.isProcessingAttachment || pendingAttachments.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                 Column(
                     modifier = Modifier
@@ -606,7 +695,7 @@ fun ChatScreen(
                             )
                         }
                     }
-                    if (state.activeAttachments.isNotEmpty()) {
+                    if (pendingAttachments.isNotEmpty()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -614,9 +703,10 @@ fun ChatScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            state.activeAttachments.forEach { att ->
+                            pendingAttachments.forEach { att ->
                                 AttachmentChip(
                                     attachment = att,
+                                    isPending = true,
                                     onInspect = { inspectedAttachment = att },
                                     onRemove = { onRemoveAttachment(att.id) },
                                 )
@@ -650,7 +740,7 @@ fun ChatScreen(
                             } else {
                                 "Attach file or read text from image"
                             },
-                            tint = if (state.activeAttachments.isNotEmpty()) {
+                            tint = if (pendingAttachments.isNotEmpty() || state.activeAttachments.isNotEmpty()) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -737,7 +827,11 @@ fun ChatScreen(
                     onValueChange = { inputText = it },
                     placeholder = {
                         Text(
-                            text = if (state.activeModel != null) "Ask PALM..." else "Choose a model first...",
+                            text = when {
+                                state.activeModel == null -> "Choose a model first..."
+                                pendingAttachments.isNotEmpty() -> "Ask about attached file..."
+                                else -> "Ask PALM..."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     },
@@ -768,20 +862,21 @@ fun ChatScreen(
                         )
                     }
                 } else {
+                    val canSend = (inputText.isNotBlank() || pendingAttachments.isNotEmpty()) && !state.isSwitchingModel
                     IconButton(
                         onClick = {
                             val toSend = inputText
-                            if (toSend.isNotBlank()) {
+                            if (toSend.isNotBlank() || pendingAttachments.isNotEmpty()) {
                                 inputText = ""
                                 onSendPrompt(toSend)
                             }
                         },
-                        enabled = inputText.isNotBlank() && !state.isSwitchingModel,
+                        enabled = canSend,
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(
-                                if (inputText.isNotBlank() && !state.isSwitchingModel) MaterialTheme.colorScheme.primary
+                                if (canSend) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.surfaceContainerHigh
                             )
                             .testTag("chat_send_button"),
@@ -789,7 +884,7 @@ fun ChatScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Outlined.Send,
                             contentDescription = "Send message",
-                            tint = if (inputText.isNotBlank() && !state.isSwitchingModel) MaterialTheme.colorScheme.onPrimary
+                            tint = if (canSend) MaterialTheme.colorScheme.onPrimary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
@@ -973,14 +1068,36 @@ private fun MessageItemRow(message: MessageEntity) {
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.CenterEnd,
         ) {
-            Box(
+            Column(
                 modifier = Modifier
                     .widthIn(max = 310.dp)
                     .clip(MaterialTheme.shapes.medium)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (message.sourceNote.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AttachFile,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = message.sourceNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("user_message_attachment_note"),
+                        )
+                    }
+                }
                 Text(
                     text = message.content,
                     style = MaterialTheme.typography.bodyLarge,
@@ -1038,6 +1155,7 @@ private fun MessageItemRow(message: MessageEntity) {
 @Composable
 private fun AttachmentChip(
     attachment: AttachmentEntity,
+    isPending: Boolean = false,
     onInspect: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -1076,7 +1194,11 @@ private fun AttachmentChip(
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = if (attachment.isPartiallyRead) "${kind.displayLabel} · Partly read" else kind.displayLabel,
+                text = buildString {
+                    append(kind.displayLabel)
+                    if (attachment.isPartiallyRead) append(" · Partly read")
+                    if (isPending) append(" · Ready to send")
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = if (attachment.isPartiallyRead) CautionAmber else MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
