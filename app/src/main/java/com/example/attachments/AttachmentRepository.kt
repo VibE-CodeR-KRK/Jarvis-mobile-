@@ -67,6 +67,8 @@ class AttachmentRepository(
                         AttachmentKind.TEXT -> PlainTextExtractor.extract(targetFile, cleanName)
                         AttachmentKind.IMAGE_OCR,
                         AttachmentKind.IMAGE_VISION -> ocrExtractor.extractText(targetFile)
+                        AttachmentKind.GENERATED_IMAGE ->
+                            Result.failure(IllegalArgumentException("Generated images cannot be attached as text documents."))
                     }.getOrThrow()
 
                     persistAttachment(
@@ -211,6 +213,7 @@ class AttachmentRepository(
         prompt: String,
     ): AttachmentPromptContext? = withContext(Dispatchers.IO) {
         val attachments = attachmentDao.getAttachmentsForConversation(conversationId)
+            .filterNot { AttachmentKind.fromStorage(it.kind) == AttachmentKind.GENERATED_IMAGE }
         if (attachments.isEmpty()) return@withContext null
         val byId = attachments.associateBy { it.id }
         val latest = attachments.last()
@@ -308,6 +311,7 @@ class AttachmentRepository(
         charsPerBatch: Int = AttachmentLimits.SUMMARY_CHARS_PER_BATCH,
     ): SummaryBatchPlan? = withContext(Dispatchers.IO) {
         val attachments = attachmentDao.getAttachmentsForConversation(conversationId)
+            .filterNot { AttachmentKind.fromStorage(it.kind) == AttachmentKind.GENERATED_IMAGE }
         if (attachments.isEmpty()) return@withContext null
         val target = attachments.last()
         val allChunks = attachmentDao.getChunksForAttachment(target.id, limit = AttachmentLimits.MAX_CHUNKS_PER_ATTACHMENT)
@@ -356,6 +360,45 @@ class AttachmentRepository(
             totalChunks = allChunks.size,
             isPartiallyRead = truncated,
         )
+    }
+
+    suspend fun saveGeneratedImage(
+        conversationId: String,
+        imageBytes: ByteArray,
+        mimeType: String,
+        fileExtension: String,
+        modelName: String,
+    ): Result<AttachmentEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val shortId = UUID.randomUUID().toString().take(8)
+            val (savedFile, displayName) = com.example.online.OnlineImageStorage.saveImageBytesToDir(
+                attachmentsDir = attachmentsDir,
+                imageBytes = imageBytes,
+                preferredExtension = fileExtension,
+                shortId = shortId,
+            )
+            try {
+                val entity = AttachmentEntity(
+                    id = "gen-$shortId",
+                    conversationId = conversationId,
+                    displayName = displayName,
+                    mimeType = mimeType.ifBlank { "image/png" },
+                    kind = AttachmentKind.GENERATED_IMAGE.storageValue,
+                    localFilePath = savedFile.absolutePath,
+                    fileSizeBytes = imageBytes.size.toLong(),
+                    extractedCharCount = 0,
+                    totalSections = 1,
+                    isPartiallyRead = false,
+                    statusNote = "Generated online · $modelName",
+                    createdAt = System.currentTimeMillis(),
+                )
+                attachmentDao.insertAttachment(entity)
+                entity
+            } catch (t: Throwable) {
+                savedFile.delete()
+                throw t
+            }
+        }
     }
 
     suspend fun removeAttachment(attachmentId: String): Boolean = withContext(Dispatchers.IO) {

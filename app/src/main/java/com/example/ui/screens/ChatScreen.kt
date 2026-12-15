@@ -35,9 +35,14 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ImageSearch
+import androidx.compose.material.icons.outlined.Cloud
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,12 +69,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.attachments.AttachmentKind
 import com.example.attachments.AttachmentLimits
 import com.example.data.local.AttachmentEntity
@@ -77,12 +86,26 @@ import com.example.data.local.MessageEntity
 import com.example.data.repository.JarvisSampleCatalog
 import com.example.domain.model.LocalModelSpec
 import com.example.domain.model.ModelDownloadState
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.example.online.OnlineApiLimits
+import com.example.online.OnlineDisclosureFormatter
+import com.example.online.OnlineImageStorage
+import com.example.pdf.ChatPdfExporter
+import com.example.pdf.PdfExportDocument
+import com.example.pdf.PdfMarkdownParser
 import com.example.ui.JarvisUiState
 import com.example.ui.components.AllowDownloadDialog
 import com.example.ui.components.HairlineCard
 import com.example.ui.components.PrototypeDisclosureBanner
 import com.example.ui.components.TelemetryPill
 import com.example.ui.theme.CautionAmber
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 @Composable
@@ -103,8 +126,14 @@ fun ChatScreen(
     onLoadModel: (String) -> Unit,
     onOpenModels: () -> Unit,
     onOpenVoice: () -> Unit,
+    onSetRouteChatOnline: (Boolean) -> Unit = {},
+    onAcknowledgeOnlineConsent: () -> Unit = {},
+    onGenerateImage: (String) -> Unit = {},
+    onShowNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var inputText by rememberSaveable { mutableStateOf("") }
     var showThreadMenu by rememberSaveable { mutableStateOf(false) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
@@ -113,10 +142,69 @@ fun ChatScreen(
     var inspectedAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
     var showChatFilesDialog by rememberSaveable { mutableStateOf(false) }
     var showWebSearchConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var showOnlineConsentDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingOnlinePromptAfterConsent by rememberSaveable { mutableStateOf<String?>(null) }
+    var showGenerateImageDialog by rememberSaveable { mutableStateOf(false) }
+    var imagePromptInput by rememberSaveable { mutableStateOf("") }
+    var showSaveChatPdfMenu by rememberSaveable { mutableStateOf(false) }
+    var isExportingPdf by rememberSaveable { mutableStateOf(false) }
+    var pendingSavePdfDoc by remember { mutableStateOf<PdfExportDocument?>(null) }
+    var pendingSaveImageAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
     val pendingAttachments = remember(state.activeAttachments, state.pendingAttachmentIds) {
         state.activeAttachments.filter { it.id in state.pendingAttachmentIds }
     }
     val listState = rememberLazyListState()
+    val shareChooserTitle = stringResource(R.string.pdf_share_chooser_title)
+    val exportingNotice = stringResource(R.string.pdf_exporting)
+
+    val createPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+        val doc = pendingSavePdfDoc
+        pendingSavePdfDoc = null
+        if (uri == null || doc == null) return@rememberLauncherForActivityResult
+        isExportingPdf = true
+        onShowNotice(exportingNotice)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { ChatPdfExporter.writeToUri(context, uri, doc) }
+            }
+            isExportingPdf = false
+            result.onSuccess { pageCount ->
+                val word = if (pageCount == 1) "page" else "pages"
+                onShowNotice(context.getString(R.string.pdf_saved_notice, pageCount, word))
+            }.onFailure { err ->
+                onShowNotice(context.getString(R.string.pdf_save_failed_notice, err.message ?: "unknown error"))
+            }
+        }
+    }
+
+    fun requestSavePdf(doc: PdfExportDocument) {
+        if (isExportingPdf) return
+        pendingSavePdfDoc = doc
+        createPdfLauncher.launch(doc.suggestedFilename)
+    }
+
+    fun requestSharePdf(doc: PdfExportDocument) {
+        if (isExportingPdf) return
+        isExportingPdf = true
+        onShowNotice(exportingNotice)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { ChatPdfExporter.writeToShareCacheFile(context, doc) }
+            }
+            isExportingPdf = false
+            result.onSuccess { (file, _) ->
+                runCatching {
+                    ChatPdfExporter.sharePdfFile(context, file, shareChooserTitle)
+                }.onFailure { err ->
+                    onShowNotice(context.getString(R.string.pdf_save_failed_notice, err.message ?: "no share app available"))
+                }
+            }.onFailure { err ->
+                onShowNotice(context.getString(R.string.pdf_save_failed_notice, err.message ?: "unknown error"))
+            }
+        }
+    }
 
     val documentPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -128,6 +216,70 @@ fun ChatScreen(
         contract = ActivityResultContracts.PickVisualMedia(),
     ) { uri ->
         if (uri != null) onAttachImageForOcr(uri)
+    }
+
+    val imageSaveFallbackLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/png"),
+    ) { uri ->
+        val att = pendingSaveImageAttachment
+        pendingSaveImageAttachment = null
+        if (uri == null || att == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val src = File(att.localFilePath)
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        src.inputStream().use { input -> input.copyTo(out) }
+                        out.flush()
+                    } ?: error("Could not open destination.")
+                }
+            }
+            saved.onSuccess { onShowNotice("Saved image: ${att.displayName}") }
+                .onFailure { err -> onShowNotice("Could not save image: ${err.message ?: "unknown error"}") }
+        }
+    }
+
+    fun requestSaveGeneratedImage(att: AttachmentEntity) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    OnlineImageStorage.saveToMediaStoreIfSupported(
+                        context = context,
+                        sourceFile = File(att.localFilePath),
+                        displayName = att.displayName,
+                        mimeType = att.mimeType,
+                    )
+                }
+            }
+            result.onSuccess { savedViaMediaStore ->
+                if (savedViaMediaStore) {
+                    onShowNotice("Saved to Pictures/PALM: ${att.displayName}")
+                } else {
+                    pendingSaveImageAttachment = att
+                    imageSaveFallbackLauncher.launch(att.displayName)
+                }
+            }.onFailure { err ->
+                onShowNotice("Could not save image: ${err.message ?: "unknown error"}")
+            }
+        }
+    }
+
+    fun requestShareGeneratedImage(att: AttachmentEntity) {
+        scope.launch {
+            val copied = withContext(Dispatchers.IO) {
+                runCatching {
+                    OnlineImageStorage.shareGeneratedImage(
+                        context = context,
+                        sourceFile = File(att.localFilePath),
+                        displayName = att.displayName,
+                        mimeType = att.mimeType,
+                    )
+                }
+            }
+            copied.onFailure { err ->
+                onShowNotice("Could not share image: ${err.message ?: "unknown error"}")
+            }
+        }
     }
 
     val freeStorageBytes = (state.hardwareProfile.freeStorageGb * 1024f * 1024f * 1024f).toLong()
@@ -159,8 +311,107 @@ fun ChatScreen(
 
     val showFirstLaunchSetup = installedModels.isEmpty() &&
         state.activeModel == null &&
+        !state.onlineConfig.isReadyForChat &&
         state.activeMessages.isEmpty() &&
         state.streamingResponse == null
+
+    if (showOnlineConsentDialog) {
+        val pendingText = pendingOnlinePromptAfterConsent ?: inputText
+        val recentPairs = state.activeMessages.count { it.role == "ASSISTANT" }.coerceAtMost(OnlineApiLimits.MAX_RECENT_TURNS)
+        AlertDialog(
+            onDismissRequest = {
+                showOnlineConsentDialog = false
+                pendingOnlinePromptAfterConsent = null
+            },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Send message online?") },
+            text = {
+                Text(
+                    text = OnlineDisclosureFormatter.buildFirstSendDisclosure(
+                        config = state.onlineConfig,
+                        currentMessage = pendingText,
+                        recentTurnCount = recentPairs,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toSend = pendingOnlinePromptAfterConsent
+                        pendingOnlinePromptAfterConsent = null
+                        showOnlineConsentDialog = false
+                        onAcknowledgeOnlineConsent()
+                        onSetRouteChatOnline(true)
+                        if (!toSend.isNullOrBlank()) {
+                            inputText = ""
+                            onSendPrompt(toSend)
+                        }
+                    },
+                    modifier = Modifier.testTag("chat_online_consent_confirm"),
+                ) {
+                    Text(if (pendingOnlinePromptAfterConsent != null) "Approve & send" else "Approve")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showOnlineConsentDialog = false
+                        pendingOnlinePromptAfterConsent = null
+                    },
+                    modifier = Modifier.testTag("chat_online_consent_cancel"),
+                ) {
+                    Text("Stay offline")
+                }
+            },
+        )
+    }
+
+    if (showGenerateImageDialog) {
+        AlertDialog(
+            onDismissRequest = { showGenerateImageDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Generate image online") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Only the prompt below is sent over HTTPS to ${state.onlineConfig.imageModel}. Saved memories, chats, and files are never sent. PALM never runs image models on the phone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = imagePromptInput,
+                        onValueChange = { imagePromptInput = it },
+                        label = { Text("Describe the image") },
+                        maxLines = 4,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("chat_generate_image_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = imagePromptInput.isNotBlank() && !state.isGeneratingImage,
+                    onClick = {
+                        val promptToGen = imagePromptInput
+                        imagePromptInput = ""
+                        showGenerateImageDialog = false
+                        onGenerateImage(promptToGen)
+                    },
+                    modifier = Modifier.testTag("chat_generate_image_submit"),
+                ) {
+                    Text("Generate")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGenerateImageDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     offlineConfirmTarget?.let { target ->
         AllowDownloadDialog(
@@ -592,6 +843,111 @@ fun ChatScreen(
                     ),
                     modifier = Modifier.testTag("chat_web_search_chip"),
                 )
+                if (state.onlineConfig.isReadyForChat) {
+                    FilterChip(
+                        selected = state.routeChatOnline,
+                        onClick = {
+                            if (state.routeChatOnline) {
+                                onSetRouteChatOnline(false)
+                            } else if (!state.onlineConfig.consentAcknowledged) {
+                                pendingOnlinePromptAfterConsent = null
+                                showOnlineConsentDialog = true
+                            } else {
+                                onSetRouteChatOnline(true)
+                            }
+                        },
+                        label = {
+                            Text(if (state.routeChatOnline) "Online · ${state.onlineConfig.chatModel}" else "Offline mode")
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Cloud,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        ),
+                        modifier = Modifier.testTag("chat_online_mode_chip"),
+                    )
+                }
+                if (state.onlineConfig.isReadyForImages) {
+                    FilterChip(
+                        selected = state.isGeneratingImage,
+                        enabled = !state.isGeneratingImage,
+                        onClick = { showGenerateImageDialog = true },
+                        label = { Text(if (state.isGeneratingImage) "Generating..." else "Generate image") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        },
+                        modifier = Modifier.testTag("chat_generate_image_chip"),
+                    )
+                }
+                if (state.activeMessages.isNotEmpty()) {
+                    Box {
+                        FilterChip(
+                            selected = false,
+                            enabled = !isExportingPdf,
+                            onClick = { showSaveChatPdfMenu = true },
+                            label = { Text(stringResource(R.string.pdf_save_chat)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.PictureAsPdf,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            modifier = Modifier.testTag("chat_save_pdf_action"),
+                        )
+                        DropdownMenu(
+                            expanded = showSaveChatPdfMenu,
+                            onDismissRequest = { showSaveChatPdfMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.pdf_save_to_device)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PictureAsPdf,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showSaveChatPdfMenu = false
+                                    val doc = PdfMarkdownParser.buildConversationDocument(
+                                        title = activeTitle,
+                                        messages = state.activeMessages,
+                                    )
+                                    requestSavePdf(doc)
+                                },
+                                modifier = Modifier.testTag("chat_save_pdf_save_option"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.pdf_share_via_sheet)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Share,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showSaveChatPdfMenu = false
+                                    val doc = PdfMarkdownParser.buildConversationDocument(
+                                        title = activeTitle,
+                                        messages = state.activeMessages,
+                                    )
+                                    requestSharePdf(doc)
+                                },
+                                modifier = Modifier.testTag("chat_save_pdf_share_option"),
+                            )
+                        }
+                    }
+                }
                 if (state.activeAttachments.isNotEmpty()) {
                     FilterChip(
                         selected = true,
@@ -706,7 +1062,37 @@ fun ChatScreen(
             }
 
             items(state.activeMessages, key = { it.id }) { msg ->
-                MessageItemRow(message = msg)
+                val linkedImage = if (msg.role == "ASSISTANT" && msg.backendName == OnlineApiLimits.BACKEND_ONLINE_IMAGE) {
+                    state.activeAttachments.firstOrNull { att ->
+                        AttachmentKind.fromStorage(att.kind) == AttachmentKind.GENERATED_IMAGE &&
+                            msg.sourceNote.contains(att.displayName)
+                    }
+                } else {
+                    null
+                }
+                MessageItemRow(
+                    message = msg,
+                    generatedImage = linkedImage,
+                    exportEnabled = !isExportingPdf,
+                    onSaveGeneratedImage = ::requestSaveGeneratedImage,
+                    onShareGeneratedImage = ::requestShareGeneratedImage,
+                    onSaveReplyPdf = { targetMsg ->
+                        requestSavePdf(
+                            PdfMarkdownParser.buildSingleReplyDocument(
+                                message = targetMsg,
+                                conversationTitle = activeTitle,
+                            )
+                        )
+                    },
+                    onShareReplyPdf = { targetMsg ->
+                        requestSharePdf(
+                            PdfMarkdownParser.buildSingleReplyDocument(
+                                message = targetMsg,
+                                conversationTitle = activeTitle,
+                            )
+                        )
+                    },
+                )
             }
 
             if (state.streamingResponse != null) {
@@ -944,8 +1330,13 @@ fun ChatScreen(
                         onClick = {
                             val toSend = inputText
                             if (toSend.isNotBlank() || pendingAttachments.isNotEmpty()) {
-                                inputText = ""
-                                onSendPrompt(toSend)
+                                if (state.routeChatOnline && !state.onlineConfig.consentAcknowledged) {
+                                    pendingOnlinePromptAfterConsent = toSend
+                                    showOnlineConsentDialog = true
+                                } else {
+                                    inputText = ""
+                                    onSendPrompt(toSend)
+                                }
                             }
                         },
                         enabled = canSend,
@@ -1138,7 +1529,15 @@ private fun FirstLaunchSetupCard(
 }
 
 @Composable
-private fun MessageItemRow(message: MessageEntity) {
+private fun MessageItemRow(
+    message: MessageEntity,
+    generatedImage: AttachmentEntity? = null,
+    exportEnabled: Boolean = true,
+    onSaveGeneratedImage: (AttachmentEntity) -> Unit = {},
+    onShareGeneratedImage: (AttachmentEntity) -> Unit = {},
+    onSaveReplyPdf: (MessageEntity) -> Unit = {},
+    onShareReplyPdf: (MessageEntity) -> Unit = {},
+) {
     val isUser = message.role == "USER"
     if (isUser) {
         Box(
@@ -1183,13 +1582,17 @@ private fun MessageItemRow(message: MessageEntity) {
             }
         }
     } else {
+        var showExportMenu by remember(message.id) { mutableStateOf(false) }
+        val originLabel = remember(message.modelName, message.backendName) {
+            OnlineDisclosureFormatter.formatMessageOriginLabel(message.modelName, message.backendName)
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(MaterialTheme.shapes.medium)
                 .background(MaterialTheme.colorScheme.surfaceContainer)
                 .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
-                .padding(14.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1197,33 +1600,149 @@ private fun MessageItemRow(message: MessageEntity) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = message.modelName,
+                    text = originLabel,
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = if (message.backendName == OnlineApiLimits.BACKEND_ONLINE_CHAT ||
+                        message.backendName == OnlineApiLimits.BACKEND_ONLINE_IMAGE
+                    ) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(
-                    text = "${String.format(Locale.US, "%.1f", message.tokensPerSec)} tok/s",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (message.tokensPerSec > 0f) {
+                    Text(
+                        text = "${String.format(Locale.US, "%.1f", message.tokensPerSec)} tok/s",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(8.dp))
+            if (generatedImage != null) {
+                val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, generatedImage.localFilePath) {
+                    value = withContext(Dispatchers.IO) {
+                        OnlineImageStorage.decodePreviewBitmap(File(generatedImage.localFilePath))
+                    }
+                }
+                bitmap?.let { bmp ->
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = message.content,
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                            .testTag("generated_image_preview_${generatedImage.id}"),
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = { onSaveGeneratedImage(generatedImage) },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("generated_image_save_${generatedImage.id}"),
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Text("Save", style = MaterialTheme.typography.labelSmall)
+                        }
+                        TextButton(
+                            onClick = { onShareGeneratedImage(generatedImage) },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("generated_image_share_${generatedImage.id}"),
+                        ) {
+                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.size(4.dp))
+                            Text("Share", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                }
+            }
             Text(
                 text = message.content,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            if (message.sourceNote.isNotBlank()) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = message.sourceNote,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.testTag("message_source_note"),
-                )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (message.sourceNote.isNotBlank()) {
+                    Text(
+                        text = message.sourceNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                            .testTag("message_source_note"),
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                Box {
+                    TextButton(
+                        onClick = { showExportMenu = true },
+                        enabled = exportEnabled,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("message_export_pdf_${message.id}"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PictureAsPdf,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.size(4.dp))
+                        Text(
+                            text = stringResource(R.string.pdf_export_reply),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showExportMenu,
+                        onDismissRequest = { showExportMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.pdf_save_to_device)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.PictureAsPdf,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                showExportMenu = false
+                                onSaveReplyPdf(message)
+                            },
+                            modifier = Modifier.testTag("message_export_pdf_save_${message.id}"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.pdf_share_via_sheet)) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Share,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                showExportMenu = false
+                                onShareReplyPdf(message)
+                            },
+                            modifier = Modifier.testTag("message_export_pdf_share_${message.id}"),
+                        )
+                    }
+                }
             }
         }
     }

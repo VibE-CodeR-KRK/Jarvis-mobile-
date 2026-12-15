@@ -38,6 +38,12 @@ class JarvisApplication : Application() {
         private set
     lateinit var webSearchClient: com.example.search.WebSearchClient
         private set
+    lateinit var apiKeyVault: com.example.online.ApiKeyVault
+        private set
+    lateinit var onlineApiClient: com.example.online.OnlineApiClient
+        private set
+    lateinit var piperVoiceManager: com.example.voice.PiperVoiceManager
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -69,6 +75,11 @@ class JarvisApplication : Application() {
         screenController = ScreenIntelligenceController(this)
         agentController = AgentExecutionController(this)
         webSearchClient = com.example.search.WebSearchClient()
+        apiKeyVault = com.example.online.ApiKeyVault.createDefault(this)
+        onlineApiClient = com.example.online.OnlineApiClient(
+            connectivityChecker = com.example.online.AndroidConnectivityChecker(this),
+        )
+        piperVoiceManager = com.example.voice.PiperVoiceManager(this)
     }
 
     override fun onTrimMemory(level: Int) {

@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -23,11 +26,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.size
 import com.example.ui.JarvisUiState
 import com.example.ui.components.HairlineCard
 import com.example.ui.components.SectionHeader
@@ -44,9 +50,20 @@ fun SettingsScreen(
     onOpenVoice: () -> Unit,
     onOpenAdvanced: () -> Unit,
     onClearAllLocalMemory: () -> Unit,
+    onSetOnlineAiEnabled: (Boolean) -> Unit = {},
+    onSaveOnlineApiSettings: (baseUrl: String, chatModel: String, imageModel: String, newApiKey: String, includeMemories: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onTestOnlineConnection: (baseUrlOverride: String?, apiKeyOverride: String?) -> Unit = { _, _ -> },
+    onDeleteOnlineApiKey: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var showWipeConfirmDialog by remember { mutableStateOf(false) }
+    var showDeleteKeyDialog by remember { mutableStateOf(false) }
+    val online = state.onlineConfig
+    var baseUrlInput by rememberSaveable(online.baseUrl) { mutableStateOf(online.baseUrl) }
+    var chatModelInput by rememberSaveable(online.chatModel) { mutableStateOf(online.chatModel) }
+    var imageModelInput by rememberSaveable(online.imageModel) { mutableStateOf(online.imageModel) }
+    var apiKeyInput by remember { mutableStateOf("") } // Never saved across config/process in plain Bundle
+    var includeMemInput by rememberSaveable(online.includeMemoriesApproved) { mutableStateOf(online.includeMemoriesApproved) }
 
     if (showWipeConfirmDialog) {
         AlertDialog(
@@ -79,6 +96,41 @@ fun SettingsScreen(
                     onClick = { showWipeConfirmDialog = false },
                     modifier = Modifier.testTag("settings_cancel_clear_db_button"),
                 ) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
+
+    if (showDeleteKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteKeyDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Delete saved API key?") },
+            text = {
+                Text(
+                    text = "Removes the encrypted API key from Android Keystore on this phone and turns off online routing.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteKeyDialog = false
+                        apiKeyInput = ""
+                        onDeleteOnlineApiKey()
+                    },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error,
+                    ),
+                    modifier = Modifier.testTag("settings_online_confirm_delete_key"),
+                ) {
+                    Text("Delete key")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteKeyDialog = false }) {
                     Text("Cancel")
                 }
             },
@@ -128,6 +180,143 @@ fun SettingsScreen(
                     onCheckedChange = onSetDarkTheme,
                     testTag = "settings_dark_theme_switch",
                 )
+            }
+        }
+
+        item {
+            SectionHeader(
+                title = "Online AI (API)",
+                subtitle = "Off by default · HTTPS only · Key encrypted with Android Keystore",
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            HairlineCard {
+                ToggleRow(
+                    title = "Enable Online AI (API)",
+                    subtitle = "Lets you switch individual chats to an OpenAI-compatible HTTPS endpoint using your own API key.",
+                    checked = online.enabled,
+                    onCheckedChange = onSetOnlineAiEnabled,
+                    testTag = "settings_online_enabled_switch",
+                )
+                if (online.enabled) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = baseUrlInput,
+                        onValueChange = { baseUrlInput = it },
+                        label = { Text("HTTPS base URL") },
+                        placeholder = { Text("https://api.openai.com/v1") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_online_base_url"),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = chatModelInput,
+                        onValueChange = { chatModelInput = it },
+                        label = { Text("Chat model") },
+                        placeholder = { Text("gpt-4o-mini") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_online_chat_model"),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = imageModelInput,
+                        onValueChange = { imageModelInput = it },
+                        label = { Text("Image model (optional)") },
+                        placeholder = { Text("gpt-image-1") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_online_image_model"),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = apiKeyInput,
+                        onValueChange = { apiKeyInput = it },
+                        label = { Text(if (online.hasApiKey) "Replace API key (encrypted key saved)" else "API key") },
+                        placeholder = { Text(if (online.hasApiKey) "Leave blank to keep saved key" else "sk-...") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_online_api_key"),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    ToggleRow(
+                        title = "Allow sending saved memories",
+                        subtitle = "Off by default. Attached files, screen captures, and detected secrets are never sent online.",
+                        checked = includeMemInput,
+                        onCheckedChange = { includeMemInput = it },
+                        testTag = "settings_online_include_memories_switch",
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Button(
+                        onClick = {
+                            onSaveOnlineApiSettings(
+                                baseUrlInput,
+                                chatModelInput,
+                                imageModelInput,
+                                apiKeyInput,
+                                includeMemInput,
+                            )
+                            apiKeyInput = ""
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_online_save_button"),
+                    ) {
+                        Text("Save online settings")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onTestOnlineConnection(
+                                    baseUrlInput.takeIf { it.isNotBlank() },
+                                    apiKeyInput.takeIf { it.isNotBlank() },
+                                )
+                            },
+                            enabled = !state.isTestingOnlineConnection && (online.hasApiKey || apiKeyInput.isNotBlank()),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("settings_online_test_button"),
+                        ) {
+                            if (state.isTestingOnlineConnection) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text("Test connection")
+                        }
+                        if (online.hasApiKey) {
+                            OutlinedButton(
+                                onClick = { showDeleteKeyDialog = true },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error,
+                                ),
+                                modifier = Modifier.testTag("settings_online_delete_key_button"),
+                            ) {
+                                Text("Delete key")
+                            }
+                        }
+                    }
+                    if (!state.onlineTestStatus.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = state.onlineTestStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("settings_online_status_text"),
+                        )
+                    }
+                }
             }
         }
 

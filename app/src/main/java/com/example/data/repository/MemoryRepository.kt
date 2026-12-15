@@ -170,6 +170,7 @@ class MemoryRepository(
                     PreferenceEntity(PREF_MAX_MODEL_RAM_MB, "3800"),
                     PreferenceEntity(PREF_MEMORY_ENABLED, "true"),
                     PreferenceEntity(PREF_WEB_SEARCH_ENABLED, "false"),
+                    PreferenceEntity(PREF_ONLINE_AI_ENABLED, "false"),
                     PreferenceEntity(PREF_SEEDED_STARTER_MEMORIES, "true"),
                 )
             )
@@ -182,6 +183,9 @@ class MemoryRepository(
             }
             if (!existingPrefs.containsKey(PREF_WEB_SEARCH_ENABLED)) {
                 preferenceDao.upsertPreference(PreferenceEntity(PREF_WEB_SEARCH_ENABLED, "false"))
+            }
+            if (!existingPrefs.containsKey(PREF_ONLINE_AI_ENABLED)) {
+                preferenceDao.upsertPreference(PreferenceEntity(PREF_ONLINE_AI_ENABLED, "false"))
             }
         }
     }
@@ -388,6 +392,13 @@ class MemoryRepository(
         const val PREF_MAX_MODEL_RAM_MB = "max_model_ram_mb"
         const val PREF_MEMORY_ENABLED = "memory_enabled"
         const val PREF_WEB_SEARCH_ENABLED = "web_search_enabled"
+        const val PREF_ONLINE_AI_ENABLED = "online_ai_enabled"
+        const val PREF_ONLINE_BASE_URL = "online_base_url"
+        const val PREF_ONLINE_CHAT_MODEL = "online_chat_model"
+        const val PREF_ONLINE_IMAGE_MODEL = "online_image_model"
+        const val PREF_ONLINE_CONSENT_ACK = "online_consent_acknowledged"
+        const val PREF_ONLINE_INCLUDE_MEMORIES = "online_include_memories_approved"
+        const val PREF_SELECTED_TTS_VOICE = "selected_tts_voice_id"
         const val PREF_SEEDED_STARTER_MEMORIES = "seeded_starter_memories"
         const val PREF_LAST_LOADED_MODEL_ID = "last_loaded_model_id"
         const val PREF_VISION_MMPROJ_PATH = "vision_mmproj_path"

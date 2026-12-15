@@ -23,18 +23,30 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +57,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.ui.JarvisUiState
+import com.example.voice.PiperVoiceCatalog
+import com.example.voice.PiperVoiceDownloadState
+import com.example.voice.PiperVoiceSpec
 import com.example.ui.components.HairlineCard
 import com.example.ui.components.PrototypeDisclosureBanner
 import com.example.ui.components.SubScreenTopBar
@@ -65,10 +80,70 @@ fun VoiceScreen(
     onStopSpeaking: () -> Unit,
     onWakeWordClick: () -> Unit,
     onSendTranscriptToChat: (String) -> Unit,
+    onSelectTtsVoice: (String) -> Unit = {},
+    onDownloadPiperVoice: (voiceId: String, expectedSha256: String, allowThisDownloadOffline: Boolean) -> Unit = { _, _, _ -> },
+    onDeletePiperVoice: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val voice = state.voiceState
+    var downloadDialogTarget by remember { mutableStateOf<PiperVoiceSpec?>(null) }
+    var sha256Input by remember { mutableStateOf("") }
+
+    downloadDialogTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { downloadDialogTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Download ${target.displayName}?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = buildString {
+                            append("Downloads ~${target.estimatedSizeMb} MB over HTTPS from k2-fsa/sherpa-onnx releases into app-private storage. ")
+                            append("Estimated RAM when speaking: ~${target.estimatedRamMb} MB (released immediately after speaking).\n\n")
+                            append("Enter the verified 64-character SHA-256 checksum for this archive so PALM can verify integrity before saving.")
+                            if (state.offlineOnly) append("\n\nOffline mode stays ON after this download.")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = sha256Input,
+                        onValueChange = { sha256Input = it },
+                        label = { Text("SHA-256 checksum (64 hex chars)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_piper_sha256_input"),
+                    )
+                    Text(
+                        text = target.licenseNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = sha256Input.trim().length == 64,
+                    onClick = {
+                        val sha = sha256Input.trim()
+                        downloadDialogTarget = null
+                        sha256Input = ""
+                        onDownloadPiperVoice(target.id, sha, state.offlineOnly)
+                    },
+                    modifier = Modifier.testTag("voice_piper_confirm_download"),
+                ) {
+                    Text("Verify & download")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { downloadDialogTarget = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -257,6 +332,163 @@ fun VoiceScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (voice.isSpeaking) "Stop TTS" else "Speak Offline")
+                        }
+                    }
+                }
+            }
+
+            item {
+                HairlineCard {
+                    Text(
+                        text = "Offline Voices (Piper / sherpa-onnx)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (state.isSherpaRuntimeBundled) {
+                            "sherpa-onnx runtime detected (Apache-2.0). Voices load only while speaking and are released immediately afterwards."
+                        } else {
+                            "Optional downloads keep the base APK small. The sherpa-onnx AAR (Apache-2.0) is not bundled in this build, so Android TTS stays active as the fallback."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    val isSystemSelected = state.selectedTtsVoiceId == PiperVoiceCatalog.VOICE_ID_SYSTEM_TTS
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectTtsVoice(PiperVoiceCatalog.VOICE_ID_SYSTEM_TTS) }
+                            .padding(vertical = 8.dp)
+                            .testTag("voice_picker_system_tts"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Android built-in TextToSpeech (fallback)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (isSystemSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Uses zero extra APK space and works out of the box.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (isSystemSelected) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = "Selected voice",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+
+                    state.piperVoices.forEach { spec ->
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                        val isSelected = state.selectedTtsVoiceId == spec.id
+                        val isBusy = spec.downloadState == PiperVoiceDownloadState.DOWNLOADING ||
+                            spec.downloadState == PiperVoiceDownloadState.VERIFYING_SHA256
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = spec.isInstalled) { onSelectTtsVoice(spec.id) },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = spec.displayName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    val sizeLabel = if (spec.measuredSizeBytes > 0L) {
+                                        "Saved ${"%.1f".format(spec.measuredSizeBytes / (1024f * 1024f))} MB"
+                                    } else {
+                                        "~${spec.estimatedSizeMb} MB download"
+                                    }
+                                    val ramLabel = spec.measuredPeakRamMb?.let { " · Peak ~${it} MB RAM" }
+                                        ?: " · Est. ~${spec.estimatedRamMb} MB RAM"
+                                    Text(
+                                        text = "${spec.languageLabel} · ${spec.qualityLabel} · $sizeLabel$ramLabel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "Selected voice",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                            if (isBusy) {
+                                LinearProgressIndicator(
+                                    progress = { spec.downloadProgress },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text(
+                                    text = if (spec.downloadState == PiperVoiceDownloadState.VERIFYING_SHA256) {
+                                        "Verifying SHA-256 checksum..."
+                                    } else {
+                                        "Downloading ${(spec.downloadProgress * 100).toInt()}%..."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (!spec.errorMessage.isNullOrBlank()) {
+                                Text(
+                                    text = spec.errorMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CautionAmber,
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (spec.isInstalled) {
+                                    OutlinedButton(
+                                        onClick = { onSelectTtsVoice(spec.id) },
+                                        enabled = !isSelected,
+                                        modifier = Modifier.testTag("voice_piper_select_${spec.id}"),
+                                    ) {
+                                        Text(if (isSelected) "Active" else "Use voice")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onDeletePiperVoice(spec.id) },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error,
+                                        ),
+                                        modifier = Modifier.testTag("voice_piper_delete_${spec.id}"),
+                                    ) {
+                                        Icon(Icons.Outlined.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Delete")
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = {
+                                            sha256Input = spec.expectedSha256
+                                            downloadDialogTarget = spec
+                                        },
+                                        enabled = !isBusy,
+                                        modifier = Modifier.testTag("voice_piper_download_${spec.id}"),
+                                    ) {
+                                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Download")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

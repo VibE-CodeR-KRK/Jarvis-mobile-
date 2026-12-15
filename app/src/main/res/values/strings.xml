@@ -1,4 +1,12 @@
 <resources>
     <string name="app_name">PALM</string>
     <string name="app_tagline">The Power of AI in Your Palm</string>
+    <string name="pdf_export_reply">Export PDF</string>
+    <string name="pdf_save_chat">Save chat as PDF</string>
+    <string name="pdf_save_to_device">Save PDF</string>
+    <string name="pdf_share_via_sheet">Share PDF</string>
+    <string name="pdf_share_chooser_title">Share PDF</string>
+    <string name="pdf_exporting">Creating PDF…</string>
+    <string name="pdf_saved_notice">Saved PDF (%1$d %2$s)</string>
+    <string name="pdf_save_failed_notice">Could not export PDF: %1$s</string>
 </resources>

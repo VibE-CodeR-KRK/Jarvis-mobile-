@@ -28,7 +28,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.launch
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -80,6 +82,7 @@ fun JarvisApp(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
+    val appScope = rememberCoroutineScope()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: JarvisRoutes.CHAT
 
@@ -193,6 +196,12 @@ fun JarvisApp(
                         onLoadModel = viewModel::switchModel,
                         onOpenModels = { navigateTopLevel(JarvisRoutes.MODELS) },
                         onOpenVoice = { navController.navigate(JarvisRoutes.VOICE) },
+                        onSetRouteChatOnline = viewModel::setRouteChatOnline,
+                        onAcknowledgeOnlineConsent = viewModel::acknowledgeOnlineConsent,
+                        onGenerateImage = viewModel::generateImageFromPrompt,
+                        onShowNotice = { notice ->
+                            appScope.launch { snackbarHostState.showSnackbar(notice) }
+                        },
                     )
                 }
 
@@ -222,6 +231,10 @@ fun JarvisApp(
                         onOpenVoice = { navController.navigate(JarvisRoutes.VOICE) },
                         onOpenAdvanced = { navController.navigate(JarvisRoutes.ADVANCED) },
                         onClearAllLocalMemory = viewModel::clearAllLocalMemory,
+                        onSetOnlineAiEnabled = viewModel::setOnlineAiEnabled,
+                        onSaveOnlineApiSettings = viewModel::saveOnlineApiSettings,
+                        onTestOnlineConnection = viewModel::testOnlineConnection,
+                        onDeleteOnlineApiKey = viewModel::deleteOnlineApiKey,
                     )
                 }
 
@@ -252,6 +265,9 @@ fun JarvisApp(
                             navigateTopLevel(JarvisRoutes.CHAT)
                             viewModel.sendPrompt(transcript)
                         },
+                        onSelectTtsVoice = viewModel::selectTtsVoice,
+                        onDownloadPiperVoice = viewModel::downloadPiperVoice,
+                        onDeletePiperVoice = viewModel::deletePiperVoice,
                     )
                 }
 

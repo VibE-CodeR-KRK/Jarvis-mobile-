@@ -5,7 +5,8 @@ enum class AttachmentKind(val storageValue: String, val displayLabel: String) {
     PDF("PDF", "PDF"),
     DOCX("DOCX", "DOCX"),
     IMAGE_OCR("IMAGE_OCR", "Reads text in images"),
-    IMAGE_VISION("IMAGE_VISION", "Sees images");
+    IMAGE_VISION("IMAGE_VISION", "Sees images"),
+    GENERATED_IMAGE("GENERATED_IMAGE", "Generated image");
 
     companion object {
         fun fromStorage(value: String): AttachmentKind =
