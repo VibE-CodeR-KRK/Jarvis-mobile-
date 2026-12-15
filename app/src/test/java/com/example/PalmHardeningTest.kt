@@ -302,7 +302,16 @@ class PalmHardeningTest {
         }
         val repo = ModelStorageRepository(context, dao, telemetry)
         repo.ensureCatalogSeededAndReconciled()
-        val targetId = "qwen25-1.5b-q4km"
+        val targetId = JarvisSampleCatalog.MODEL_ID_BALANCED
+        val original = requireNotNull(dao.getById(targetId)) {
+            "Expected seeded model $targetId to exist"
+        }
+        val originalUrl = original.downloadUrl
+        val originalSha256 = original.expectedSha256
+        assertTrue("Expected seeded model URL to be non-blank", originalUrl.isNotBlank())
+        assertTrue("Expected seeded model SHA-256 to be non-blank", originalSha256.isNotBlank())
+        val upsertCountBefore = dao.upsertCount
+        val upsertAllCountBefore = dao.upsertAllCount
 
         val badUrlResult = repo.configureVerifiedSourceAndStartDownload(
             modelId = targetId,
@@ -312,8 +321,12 @@ class PalmHardeningTest {
             offlineOnly = false,
         )
         assertTrue(badUrlResult is DownloadPreflightResult.InvalidMetadata)
-        assertEquals("", dao.getById(targetId)?.downloadUrl)
-        assertEquals("", dao.getById(targetId)?.expectedSha256)
+        assertEquals(upsertCountBefore, dao.upsertCount)
+        assertEquals(upsertAllCountBefore, dao.upsertAllCount)
+        val afterBadUrl = dao.getById(targetId)
+        assertEquals(originalUrl, afterBadUrl?.downloadUrl)
+        assertEquals(originalSha256, afterBadUrl?.expectedSha256)
+        assertEquals(original, afterBadUrl)
 
         val badShaResult = repo.configureVerifiedSourceAndStartDownload(
             modelId = targetId,
@@ -323,8 +336,12 @@ class PalmHardeningTest {
             offlineOnly = false,
         )
         assertTrue(badShaResult is DownloadPreflightResult.InvalidMetadata)
-        assertEquals("", dao.getById(targetId)?.downloadUrl)
-        assertEquals("", dao.getById(targetId)?.expectedSha256)
+        assertEquals(upsertCountBefore, dao.upsertCount)
+        assertEquals(upsertAllCountBefore, dao.upsertAllCount)
+        val afterBadSha = dao.getById(targetId)
+        assertEquals(originalUrl, afterBadSha?.downloadUrl)
+        assertEquals(originalSha256, afterBadSha?.expectedSha256)
+        assertEquals(original, afterBadSha)
     }
 
     @Test
@@ -429,13 +446,20 @@ class PalmHardeningTest {
 
 private class FakeInstalledModelDao : InstalledModelDao {
     private val models = MutableStateFlow<List<InstalledModelEntity>>(emptyList())
+    var upsertCount: Int = 0
+        private set
+    var upsertAllCount: Int = 0
+        private set
+
     override fun observeAll(): Flow<List<InstalledModelEntity>> = models
     override suspend fun getById(id: String): InstalledModelEntity? = models.value.firstOrNull { it.id == id }
     override suspend fun getAllSnapshot(): List<InstalledModelEntity> = models.value
     override suspend fun upsert(model: InstalledModelEntity) {
+        upsertCount += 1
         models.value = models.value.filterNot { it.id == model.id } + model
     }
     override suspend fun upsertAll(models: List<InstalledModelEntity>) {
+        upsertAllCount += 1
         this.models.value = models
     }
     override suspend fun updateDownloadProgress(
