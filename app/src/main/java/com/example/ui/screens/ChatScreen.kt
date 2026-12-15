@@ -150,8 +150,11 @@ fun ChatScreen(
     var isExportingPdf by rememberSaveable { mutableStateOf(false) }
     var pendingSavePdfDoc by remember { mutableStateOf<PdfExportDocument?>(null) }
     var pendingSaveImageAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
-    val pendingAttachments = remember(state.activeAttachments, state.pendingAttachmentIds) {
-        state.activeAttachments.filter { it.id in state.pendingAttachmentIds }
+    val userAttachedFiles = remember(state.activeAttachments) {
+        state.activeAttachments.filter { AttachmentKind.fromStorage(it.kind) != AttachmentKind.GENERATED_IMAGE }
+    }
+    val pendingAttachments = remember(userAttachedFiles, state.pendingAttachmentIds) {
+        userAttachedFiles.filter { it.id in state.pendingAttachmentIds }
     }
     val listState = rememberLazyListState()
     val shareChooserTitle = stringResource(R.string.pdf_share_chooser_title)
@@ -219,7 +222,7 @@ fun ChatScreen(
     }
 
     val imageSaveFallbackLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("image/png"),
+        contract = ActivityResultContracts.CreateDocument("image/*"),
     ) { uri ->
         val att = pendingSaveImageAttachment
         pendingSaveImageAttachment = null
@@ -523,7 +526,7 @@ fun ChatScreen(
             onDismissRequest = { showChatFilesDialog = false },
             title = { Text("Files in this chat") },
             text = {
-                if (state.activeAttachments.isEmpty()) {
+                if (userAttachedFiles.isEmpty()) {
                     Text(
                         text = "No files attached to this chat.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -531,7 +534,7 @@ fun ChatScreen(
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        state.activeAttachments.forEach { att ->
+                        userAttachedFiles.forEach { att ->
                             val kind = AttachmentKind.fromStorage(att.kind)
                             Row(
                                 modifier = Modifier
@@ -618,10 +621,13 @@ fun ChatScreen(
                     Text(
                         text = when {
                             state.isSwitchingModel -> "Switching to ${state.switchingToModelName ?: "model"}..."
+                            state.routeChatOnline && state.onlineConfig.isReadyForChat ->
+                                "Online · ${state.onlineConfig.chatModel} · HTTPS"
                             currentModel != null -> "${JarvisSampleCatalog.friendlyNameFor(currentModel)} · Ready offline"
                             !state.isNativeLlamaAvailable -> "On-device AI engine missing in this build"
                             activeDownload != null -> "Downloading ${JarvisSampleCatalog.friendlyNameFor(activeDownload)}..."
                             installedModels.isNotEmpty() -> "Choose a model to chat"
+                            state.onlineConfig.isReadyForChat -> "Tap Offline mode chip to switch online"
                             else -> "Set up a model to start"
                         },
                         style = MaterialTheme.typography.labelSmall,
@@ -948,11 +954,11 @@ fun ChatScreen(
                         }
                     }
                 }
-                if (state.activeAttachments.isNotEmpty()) {
+                if (userAttachedFiles.isNotEmpty()) {
                     FilterChip(
                         selected = true,
                         onClick = { showChatFilesDialog = true },
-                        label = { Text("Files (${state.activeAttachments.size})") },
+                        label = { Text("Files (${userAttachedFiles.size})") },
                         leadingIcon = {
                             Icon(
                                 imageVector = Icons.Outlined.AttachFile,
@@ -981,10 +987,10 @@ fun ChatScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (!state.isNativeLlamaAvailable) {
+            if (!state.isNativeLlamaAvailable && !state.onlineConfig.isReadyForChat) {
                 item {
                     PrototypeDisclosureBanner(
-                        text = "This app build is missing its on-device AI engine. Install the ARM64 native APK build to chat.",
+                        text = "This app build is missing its on-device AI engine. Install the ARM64 native APK build, or enable Online AI in Settings.",
                     )
                 }
             }
@@ -1027,19 +1033,21 @@ fun ChatScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            text = if (state.activeModel != null) {
-                                "Private chat on your phone"
-                            } else {
-                                "Ready to start"
+                            text = when {
+                                state.routeChatOnline && state.onlineConfig.isReadyForChat ->
+                                    "Online mode active (${state.onlineConfig.chatModel})"
+                                state.activeModel != null -> "Private chat on your phone"
+                                else -> "Ready to start"
                             },
                             style = MaterialTheme.typography.headlineSmall,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = if (state.activeModel != null) {
-                                "Messages stay on this device and run offline."
-                            } else {
-                                "Load an installed model to start chatting offline."
+                            text = when {
+                                state.routeChatOnline && state.onlineConfig.isReadyForChat ->
+                                    "Messages go over HTTPS. Memories stay off unless enabled in Settings; files stay on phone."
+                                state.activeModel != null -> "Messages stay on this device and run offline."
+                                else -> "Load an installed model to chat offline, or switch on Online mode."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1110,10 +1118,10 @@ fun ChatScreen(
                             .padding(14.dp),
                     ) {
                         TelemetryPill(
-                            label = if (state.isSearchingWeb) {
-                                "SEARCHING WEB"
-                            } else {
-                                "THINKING · ${String.format(Locale.US, "%.1f", state.streamingTps)} tok/s"
+                            label = when {
+                                state.isSearchingWeb -> "SEARCHING WEB"
+                                state.routeChatOnline && state.streamingTps <= 0f -> "WAITING ONLINE"
+                                else -> "THINKING · ${String.format(Locale.US, "%.1f", state.streamingTps)} tok/s"
                             },
                         )
                         Spacer(modifier = Modifier.height(10.dp))
@@ -1202,7 +1210,7 @@ fun ChatScreen(
                             } else {
                                 "Attach file or read text from image"
                             },
-                            tint = if (pendingAttachments.isNotEmpty() || state.activeAttachments.isNotEmpty()) {
+                            tint = if (pendingAttachments.isNotEmpty() || userAttachedFiles.isNotEmpty()) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -1290,6 +1298,8 @@ fun ChatScreen(
                     placeholder = {
                         Text(
                             text = when {
+                                state.routeChatOnline && state.onlineConfig.isReadyForChat ->
+                                    "Ask ${state.onlineConfig.chatModel} online..."
                                 state.activeModel == null -> "Choose a model first..."
                                 state.useWebSearchForNextMessage -> "Ask a question to search the web..."
                                 pendingAttachments.isNotEmpty() -> "Ask about attached file..."

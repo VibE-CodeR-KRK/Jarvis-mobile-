@@ -546,7 +546,9 @@ object ChatPdfExporter {
                                 place(TextOp(layout = firstLayout, heightPt = firstLayout.height.toFloat()))
                             }
                             if (restSeq.isNotEmpty()) {
-                                newPage()
+                                if (currentPage.isNotEmpty()) {
+                                    newPage()
+                                }
                                 queue.addFirst(PdfBlock.Paragraph(restSeq.toString()) to restSeq)
                             }
                         } else {

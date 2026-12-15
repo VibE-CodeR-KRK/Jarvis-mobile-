@@ -3,12 +3,17 @@ package com.example.online
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import okhttp3.ResponseBody
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -89,7 +94,7 @@ class OnlineApiClient(
             .build()
 
         try {
-            chatHttpClient.newCall(request).execute().use { resp ->
+            chatHttpClient.newCall(request).awaitCancellable().use { resp ->
                 val rawBody = readBodyCapped(resp.body, OnlineApiLimits.MAX_MODELS_RESPONSE_BYTES)
                 if (!resp.isSuccessful) {
                     return@withContext OnlineTestResult.Error(
@@ -100,6 +105,8 @@ class OnlineApiClient(
                 val count = parseModelsCount(text)
                 OnlineTestResult.Success(host = urlCheck.host, modelCount = count)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             OnlineTestResult.Error(friendlyNetworkError(e))
         } catch (e: Exception) {
@@ -113,6 +120,7 @@ class OnlineApiClient(
         currentPrompt: String,
         recentHistory: List<Pair<String, String>>,
         approvedMemoryLines: List<String>,
+        attachedFileText: String = "",
     ): OnlineChatOutcome = withContext(Dispatchers.IO) {
         val urlCheck = OnlineUrlValidator.validateHttpsBaseUrl(config.baseUrl)
         if (urlCheck !is BaseUrlValidationResult.Valid) {
@@ -134,6 +142,7 @@ class OnlineApiClient(
             recentHistory = recentHistory,
             approvedMemoryLines = approvedMemoryLines,
             includeMemoriesApproved = config.includeMemoriesApproved,
+            attachedFileText = attachedFileText,
         )
         val jsonBody = OnlineJsonCodec.encodeChatRequest(payload)
         val request = Request.Builder()
@@ -144,7 +153,7 @@ class OnlineApiClient(
             .build()
 
         try {
-            chatHttpClient.newCall(request).execute().use { resp ->
+            chatHttpClient.newCall(request).awaitCancellable().use { resp ->
                 val rawBytes = readBodyCapped(resp.body, OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES)
                 val bodyText = rawBytes.toString(Charsets.UTF_8)
                 if (!resp.isSuccessful) {
@@ -154,6 +163,8 @@ class OnlineApiClient(
                 }
                 parseChatCompletionResponse(bodyText, fallbackModel = config.chatModel)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             if (isConnectivityFailure(e)) {
                 OnlineChatOutcome.FallbackToOffline(
@@ -205,7 +216,7 @@ class OnlineApiClient(
             .build()
 
         try {
-            imageHttpClient.newCall(request).execute().use { resp ->
+            imageHttpClient.newCall(request).awaitCancellable().use { resp ->
                 val rawBytes = readBodyCapped(resp.body, OnlineApiLimits.MAX_IMAGE_JSON_BYTES)
                 val bodyText = rawBytes.toString(Charsets.UTF_8)
                 if (!resp.isSuccessful) {
@@ -233,6 +244,8 @@ class OnlineApiClient(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
             if (isConnectivityFailure(e)) {
                 OnlineImageOutcome.Offline()
@@ -244,7 +257,7 @@ class OnlineApiClient(
         }
     }
 
-    private fun downloadImageBytesHttps(
+    private suspend fun downloadImageBytesHttps(
         imageUrl: String,
         revisedPrompt: String?,
         modelUsed: String,
@@ -257,7 +270,7 @@ class OnlineApiClient(
             .url(imageUrl)
             .get()
             .build()
-        return imageHttpClient.newCall(req).execute().use { resp ->
+        return imageHttpClient.newCall(req).awaitCancellable().use { resp ->
             if (!resp.isSuccessful) {
                 return@use OnlineImageOutcome.Error("Could not download generated image (HTTP ${resp.code}).")
             }
@@ -295,6 +308,26 @@ class OnlineApiClient(
                 chain.proceed(req)
             }
             .build()
+
+        private suspend fun Call.awaitCancellable(): Response =
+            suspendCancellableCoroutine { cont ->
+                cont.invokeOnCancellation { runCatching { cancel() } }
+                enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        if (!cont.isCancelled) {
+                            cont.resumeWith(Result.failure(e))
+                        }
+                    }
+
+                    override fun onResponse(call: Call, response: Response) {
+                        if (cont.isCancelled) {
+                            runCatching { response.close() }
+                            return
+                        }
+                        cont.resumeWith(Result.success(response))
+                    }
+                })
+            }
 
         internal fun readBodyCapped(body: ResponseBody?, maxBytes: Long): ByteArray {
             if (body == null) return ByteArray(0)

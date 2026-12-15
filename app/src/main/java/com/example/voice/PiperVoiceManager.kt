@@ -192,6 +192,12 @@ class PiperVoiceManager(
         .readTimeout(60L, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .addNetworkInterceptor { chain ->
+            if (!chain.request().url.isHttps) {
+                throw IOException("Blocked non-HTTPS voice download redirect.")
+            }
+            chain.proceed(chain.request())
+        }
         .build(),
 ) {
     constructor(

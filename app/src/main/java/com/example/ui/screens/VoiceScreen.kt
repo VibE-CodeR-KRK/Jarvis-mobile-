@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.ui.JarvisUiState
+import com.example.voice.PiperSha256Validator
 import com.example.voice.PiperVoiceCatalog
 import com.example.voice.PiperVoiceDownloadState
 import com.example.voice.PiperVoiceSpec
@@ -116,6 +117,15 @@ fun VoiceScreen(
                             .fillMaxWidth()
                             .testTag("voice_piper_sha256_input"),
                     )
+                    val trimmedSha = sha256Input.trim()
+                    val isShaValid = PiperSha256Validator.isValidSha256Hex(trimmedSha)
+                    if (trimmedSha.isNotEmpty() && !isShaValid) {
+                        Text(
+                            text = "Must be exactly 64 hexadecimal characters (0–9, a–f).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CautionAmber,
+                        )
+                    }
                     Text(
                         text = target.licenseNote,
                         style = MaterialTheme.typography.labelSmall,
@@ -125,7 +135,7 @@ fun VoiceScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = sha256Input.trim().length == 64,
+                    enabled = PiperSha256Validator.isValidSha256Hex(sha256Input),
                     onClick = {
                         val sha = sha256Input.trim()
                         downloadDialogTarget = null
@@ -199,8 +209,14 @@ fun VoiceScreen(
                                 else -> CautionAmber
                             },
                         )
+                        val selectedVoiceLabel = if (state.selectedTtsVoiceId == PiperVoiceCatalog.VOICE_ID_SYSTEM_TTS) {
+                            voice.ttsVoiceLabel
+                        } else {
+                            state.piperVoices.firstOrNull { it.id == state.selectedTtsVoiceId }?.displayName
+                                ?: voice.ttsVoiceLabel
+                        }
                         Text(
-                            text = voice.ttsVoiceLabel,
+                            text = selectedVoiceLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -433,15 +449,22 @@ fun VoiceScreen(
                                 }
                             }
                             if (isBusy) {
-                                LinearProgressIndicator(
-                                    progress = { spec.downloadProgress },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
+                                if (spec.downloadState == PiperVoiceDownloadState.VERIFYING_SHA256 || spec.downloadProgress <= 0f) {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { spec.downloadProgress },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
                                 Text(
-                                    text = if (spec.downloadState == PiperVoiceDownloadState.VERIFYING_SHA256) {
-                                        "Verifying SHA-256 checksum..."
-                                    } else {
-                                        "Downloading ${(spec.downloadProgress * 100).toInt()}%..."
+                                    text = when {
+                                        spec.downloadState == PiperVoiceDownloadState.VERIFYING_SHA256 ->
+                                            "Verifying SHA-256 checksum..."
+                                        spec.downloadProgress <= 0f ->
+                                            "Downloading voice pack..."
+                                        else ->
+                                            "Downloading ${(spec.downloadProgress * 100).toInt()}%..."
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,

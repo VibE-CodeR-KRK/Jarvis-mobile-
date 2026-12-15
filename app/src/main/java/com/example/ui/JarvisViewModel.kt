@@ -314,7 +314,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 ?: com.example.online.OnlineApiLimits.DEFAULT_BASE_URL,
             chatModel = prefs[MemoryRepository.PREF_ONLINE_CHAT_MODEL]?.takeIf { it.isNotBlank() }
                 ?: com.example.online.OnlineApiLimits.DEFAULT_CHAT_MODEL,
-            imageModel = prefs[MemoryRepository.PREF_ONLINE_IMAGE_MODEL]?.takeIf { it.isNotBlank() }
+            imageModel = prefs[MemoryRepository.PREF_ONLINE_IMAGE_MODEL]
                 ?: com.example.online.OnlineApiLimits.DEFAULT_IMAGE_MODEL,
             hasApiKey = hasOnlineApiKey,
             includeMemoriesApproved = prefs[MemoryRepository.PREF_ONLINE_INCLUDE_MEMORIES]?.toBooleanStrictOrNull() ?: false,
@@ -557,7 +557,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (prompt.isEmpty() || state.isGenerating || state.isSwitchingModel) return
 
         val activeModel = state.activeModel
-        val routeOnlineNow = state.routeChatOnline && state.onlineConfig.isReadyForChat
+        val routeOnlineNow = uiSlice.value.routeChatOnline && state.onlineConfig.isReadyForChat
         if (activeModel == null && !routeOnlineNow) {
             uiSlice.update {
                 it.copy(
@@ -698,6 +698,116 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 emptyList()
             }
+            // Route to user-configured OpenAI-compatible HTTPS API before local vision/clock/summary hooks.
+            if (routeOnlineNow) {
+                if (com.example.memory.SensitiveDataGuard.containsSensitiveData(prompt) || com.example.memory.SensitiveDataGuard.isSecretAssignment(prompt)) {
+                    uiSlice.update { it.copy(runtimeNotice = "Blocked online send: message contains sensitive data or secret assignment. Use offline mode instead.") }
+                    if (generationJob === currentJob) {
+                        generationJob = null
+                        streamingSlice.value = StreamingSlice()
+                    }
+                    return@launch
+                }
+                val attachmentContext = attachmentRepository.buildPromptContext(convId, prompt)
+                val attachedFileText = attachmentContext?.chunks?.joinToString("\n\n") { it.content }.orEmpty()
+                if (com.example.memory.SensitiveDataGuard.containsSensitiveData(attachedFileText)) {
+                    uiSlice.update { it.copy(runtimeNotice = "Blocked online send: attached file contains sensitive data. Use offline mode instead.") }
+                    if (generationJob === currentJob) {
+                        generationJob = null
+                        streamingSlice.value = StreamingSlice()
+                    }
+                    return@launch
+                }
+
+                streamingSlice.value = StreamingSlice(
+                    streamingResponse = "Waiting for online reply (${state.onlineConfig.chatModel})...",
+                    streamingTps = 0f,
+                )
+                val apiKey = apiKeyVault.loadApiKey().orEmpty()
+                val approvedMemLines = if (state.onlineConfig.includeMemoriesApproved && memoryEnabled) {
+                    memories.map { "${it.keyLabel}: ${it.content}" }
+                } else {
+                    emptyList()
+                }
+                val startMs = System.currentTimeMillis()
+                val onlineOutcome = onlineApiClient.sendChatCompletion(
+                    config = state.onlineConfig,
+                    apiKey = apiKey,
+                    currentPrompt = prompt,
+                    recentHistory = history.map { it.user to it.assistant },
+                    approvedMemoryLines = approvedMemLines,
+                    attachedFileText = attachedFileText,
+                )
+                when (onlineOutcome) {
+                    is com.example.online.OnlineChatOutcome.Success -> {
+                        val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000f
+                        val estTps = if (onlineOutcome.totalTokens > 0) onlineOutcome.totalTokens / elapsedSec else 0f
+                        val sentNote = buildString {
+                            append("Sent current message + recent turns over HTTPS")
+                            if (state.onlineConfig.includeMemoriesApproved && approvedMemLines.isNotEmpty()) {
+                                append(" · included approved memories")
+                            }
+                            if (attachedFileText.isNotBlank()) {
+                                append(" · included attached file text")
+                            }
+                        }
+                        memoryRepository.appendMessage(
+                            conversationId = convId,
+                            role = "ASSISTANT",
+                            content = onlineOutcome.content,
+                            modelName = onlineOutcome.modelUsed,
+                            backendName = com.example.online.OnlineApiLimits.BACKEND_ONLINE_CHAT,
+                            tokensPerSec = estTps,
+                            ttftMs = (System.currentTimeMillis() - startMs).toInt(),
+                            tokenCount = onlineOutcome.totalTokens,
+                            isSimulatedRuntime = false,
+                            sourceNote = sentNote,
+                        )
+                        if (generationJob === currentJob) {
+                            generationJob = null
+                            streamingSlice.value = StreamingSlice()
+                        }
+                        return@launch
+                    }
+                    is com.example.online.OnlineChatOutcome.FallbackToOffline -> {
+                        if (activeModel != null) {
+                            uiSlice.update { it.copy(runtimeNotice = onlineOutcome.userNotice) }
+                            streamingSlice.value = StreamingSlice(streamingResponse = "", streamingTps = 0f)
+                        } else {
+                            uiSlice.update {
+                                it.copy(
+                                    runtimeNotice = "No internet connection and no offline model is loaded. Download a model in Models or reconnect."
+                                )
+                            }
+                            if (generationJob === currentJob) {
+                                generationJob = null
+                                streamingSlice.value = StreamingSlice()
+                            }
+                            return@launch
+                        }
+                    }
+                    is com.example.online.OnlineChatOutcome.Error -> {
+                        uiSlice.update { it.copy(runtimeNotice = onlineOutcome.reason) }
+                        if (generationJob === currentJob) {
+                            generationJob = null
+                            streamingSlice.value = StreamingSlice()
+                        }
+                        return@launch
+                    }
+                }
+            }
+
+            if (activeModel == null) {
+                uiSlice.update {
+                    it.copy(runtimeNotice = "No offline model is loaded. Download or load one in Models.")
+                }
+                if (generationJob === currentJob) {
+                    generationJob = null
+                    streamingSlice.value = StreamingSlice()
+                }
+                return@launch
+            }
+
             val shouldAttachScreen = attachScreenContextOverride ?: state.attachScreenContext
             val screenCtx = if (shouldAttachScreen && state.screenCapture.isExplicitVisibleSession) {
                 state.screenCapture
@@ -766,7 +876,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     role = "ASSISTANT",
                     content = explanation,
                     modelName = "PALM Vision Notice",
-                    backendName = activeModel?.compatibleBackend?.displayName ?: "Offline",
+                    backendName = activeModel.compatibleBackend.displayName,
                     tokensPerSec = 0f,
                     ttftMs = 0,
                     tokenCount = 0,
@@ -790,100 +900,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     role = "ASSISTANT",
                     content = directClockAnswer.text,
                     modelName = "PALM Live Clock",
-                    backendName = activeModel?.compatibleBackend?.displayName ?: "Offline",
+                    backendName = activeModel.compatibleBackend.displayName,
                     tokensPerSec = 0f,
                     ttftMs = 0,
                     tokenCount = 0,
                     isSimulatedRuntime = false,
                     sourceNote = directClockAnswer.sourceNote,
                 )
-                if (generationJob === currentJob) {
-                    generationJob = null
-                    streamingSlice.value = StreamingSlice()
-                }
-                return@launch
-            }
-
-            // Route to user-configured OpenAI-compatible HTTPS API when explicitly toggled on.
-            if (routeOnlineNow && summaryPlan == null) {
-                streamingSlice.value = StreamingSlice(
-                    streamingResponse = "Waiting for online reply (${state.onlineConfig.chatModel})...",
-                    streamingTps = 0f,
-                )
-                val apiKey = apiKeyVault.loadApiKey().orEmpty()
-                val approvedMemLines = if (state.onlineConfig.includeMemoriesApproved && memoryEnabled) {
-                    memories.map { "${it.keyLabel}: ${it.content}" }
-                } else {
-                    emptyList()
-                }
-                val startMs = System.currentTimeMillis()
-                val onlineOutcome = onlineApiClient.sendChatCompletion(
-                    config = state.onlineConfig,
-                    apiKey = apiKey,
-                    currentPrompt = prompt,
-                    recentHistory = history.map { it.user to it.assistant },
-                    approvedMemoryLines = approvedMemLines,
-                )
-                when (onlineOutcome) {
-                    is com.example.online.OnlineChatOutcome.Success -> {
-                        val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000f
-                        val estTps = if (onlineOutcome.totalTokens > 0) onlineOutcome.totalTokens / elapsedSec else 0f
-                        val sentNote = buildString {
-                            append("Sent current message + recent turns over HTTPS")
-                            if (state.onlineConfig.includeMemoriesApproved && approvedMemLines.isNotEmpty()) {
-                                append(" · included approved memories")
-                            }
-                        }
-                        memoryRepository.appendMessage(
-                            conversationId = convId,
-                            role = "ASSISTANT",
-                            content = onlineOutcome.content,
-                            modelName = onlineOutcome.modelUsed,
-                            backendName = com.example.online.OnlineApiLimits.BACKEND_ONLINE_CHAT,
-                            tokensPerSec = estTps,
-                            ttftMs = (System.currentTimeMillis() - startMs).toInt(),
-                            tokenCount = onlineOutcome.totalTokens,
-                            isSimulatedRuntime = false,
-                            sourceNote = sentNote,
-                        )
-                        if (generationJob === currentJob) {
-                            generationJob = null
-                            streamingSlice.value = StreamingSlice()
-                        }
-                        return@launch
-                    }
-                    is com.example.online.OnlineChatOutcome.FallbackToOffline -> {
-                        if (activeModel != null) {
-                            uiSlice.update { it.copy(runtimeNotice = onlineOutcome.userNotice) }
-                            streamingSlice.value = StreamingSlice(streamingResponse = "", streamingTps = 0f)
-                        } else {
-                            uiSlice.update {
-                                it.copy(
-                                    runtimeNotice = "No internet connection and no offline model is loaded. Download a model in Models or reconnect."
-                                )
-                            }
-                            if (generationJob === currentJob) {
-                                generationJob = null
-                                streamingSlice.value = StreamingSlice()
-                            }
-                            return@launch
-                        }
-                    }
-                    is com.example.online.OnlineChatOutcome.Error -> {
-                        uiSlice.update { it.copy(runtimeNotice = onlineOutcome.reason) }
-                        if (generationJob === currentJob) {
-                            generationJob = null
-                            streamingSlice.value = StreamingSlice()
-                        }
-                        return@launch
-                    }
-                }
-            }
-
-            if (activeModel == null) {
-                uiSlice.update {
-                    it.copy(runtimeNotice = "No offline model is loaded. Download or load one in Models.")
-                }
                 if (generationJob === currentJob) {
                     generationJob = null
                     streamingSlice.value = StreamingSlice()
@@ -1830,7 +1853,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return@launch
         }
         val cleanChatModel = chatModel.trim().ifBlank { com.example.online.OnlineApiLimits.DEFAULT_CHAT_MODEL }
-        val cleanImageModel = imageModel.trim().ifBlank { com.example.online.OnlineApiLimits.DEFAULT_IMAGE_MODEL }
+        val cleanImageModel = imageModel.trim()
         memoryRepository.setPreference(MemoryRepository.PREF_ONLINE_BASE_URL, urlCheck.normalizedUrl)
         memoryRepository.setPreference(MemoryRepository.PREF_ONLINE_CHAT_MODEL, cleanChatModel)
         memoryRepository.setPreference(MemoryRepository.PREF_ONLINE_IMAGE_MODEL, cleanImageModel)

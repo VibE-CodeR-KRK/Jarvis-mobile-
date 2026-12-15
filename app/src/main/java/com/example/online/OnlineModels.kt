@@ -212,6 +212,7 @@ object OnlineDisclosureFormatter {
         recentHistory: List<Pair<String, String>>,
         approvedMemoryLines: List<String>,
         includeMemoriesApproved: Boolean,
+        attachedFileText: String = "",
     ): OnlineChatPayload {
         val messages = mutableListOf<OnlineChatMessage>()
         val includedMem = includeMemoriesApproved && approvedMemoryLines.isNotEmpty()
@@ -232,6 +233,13 @@ object OnlineDisclosureFormatter {
             if (memText.contains("\n- ")) {
                 messages += OnlineChatMessage(role = "system", content = memText)
             }
+        }
+
+        if (attachedFileText.isNotBlank() && !SensitiveDataGuard.containsSensitiveData(attachedFileText)) {
+            messages += OnlineChatMessage(
+                role = "system",
+                content = "Attached file context:\n${attachedFileText.take(4000)}"
+            )
         }
 
         // Include only the bounded most recent visible turns; skip any secret statements.

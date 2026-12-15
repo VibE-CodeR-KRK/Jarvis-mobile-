@@ -132,4 +132,23 @@ class Step3ImageGenerationTest {
         assertNotNull(msg)
         assertTrue(msg.contains("never runs image models on the phone", ignoreCase = true))
     }
+
+    @Test
+    fun decodeBase64OrNull_handlesWhitespacePaddingAndRejectsInvalidInput() {
+        val sample = "PALM image test!".toByteArray(Charsets.UTF_8)
+        val encoded = Base64.getEncoder().encodeToString(sample)
+        val withNewlines = encoded.chunked(8).joinToString("\n ")
+        assertArrayEquals(sample, OnlineApiClient.decodeBase64OrNull(withNewlines))
+
+        val oneByte = byteArrayOf(0x42)
+        assertArrayEquals(oneByte, OnlineApiClient.decodeBase64OrNull(Base64.getEncoder().encodeToString(oneByte)))
+
+        val twoBytes = byteArrayOf(0x42, 0x43)
+        assertArrayEquals(twoBytes, OnlineApiClient.decodeBase64OrNull(Base64.getEncoder().encodeToString(twoBytes)))
+
+        assertNull(OnlineApiClient.decodeBase64OrNull(""))
+        assertNull(OnlineApiClient.decodeBase64OrNull("abc"))
+        assertNull(OnlineApiClient.decodeBase64OrNull("!!!!"))
+        assertNull(OnlineApiClient.decodeBase64OrNull("AA=A"))
+    }
 }

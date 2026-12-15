@@ -238,4 +238,18 @@ class Step2OnlineApiTest {
 
         assertEquals(2, OnlineApiClient.parseModelsCount("""{"data":[{"id":"a"},{"id":"b"}]}"""))
     }
+
+    @Test
+    fun buildChatPayload_includesAttachedFileText() {
+        val payload = OnlineDisclosureFormatter.buildChatPayload(
+            model = "gpt-4o-mini",
+            currentPrompt = "Summarize file",
+            recentHistory = emptyList(),
+            approvedMemoryLines = emptyList(),
+            includeMemoriesApproved = false,
+            attachedFileText = "Important project specification details",
+        )
+        assertTrue(payload.messages.any { it.role == "system" && it.content.contains("Important project specification details") })
+    }
 }
+
