@@ -27,12 +27,23 @@ add_subdirectory("${LLAMA_CPP_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/llama_build" EX
 
 add_library(jarvis_llama SHARED
     llama_jni.cpp
+    "${LLAMA_CPP_DIR}/tools/mtmd/mtmd.cpp"
+    "${LLAMA_CPP_DIR}/tools/mtmd/clip.cpp"
 )
 
 target_include_directories(jarvis_llama PRIVATE
     "${LLAMA_CPP_DIR}/include"
     "${LLAMA_CPP_DIR}/ggml/include"
+    "${LLAMA_CPP_DIR}/tools/mtmd"
+    "${LLAMA_CPP_DIR}/common"
 )
+
+if(NOT MSVC)
+    set_source_files_properties(
+        "${LLAMA_CPP_DIR}/tools/mtmd/clip.cpp"
+        PROPERTIES COMPILE_OPTIONS "-Wno-cast-qual"
+    )
+endif()
 
 find_library(LOG_LIB log)
 find_library(ANDROID_LIB android)
@@ -44,3 +55,8 @@ target_link_libraries(jarvis_llama
         ${LOG_LIB}
         ${ANDROID_LIB}
 )
+
+if(ANDROID)
+    target_link_options(jarvis_llama PRIVATE "-Wl,-z,max-page-size=16384")
+endif()
+

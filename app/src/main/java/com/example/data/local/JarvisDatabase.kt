@@ -17,8 +17,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PreferenceEntity::class,
         InstalledModelEntity::class,
         AgentAuditEntity::class,
+        AttachmentEntity::class,
+        DocumentChunkEntity::class,
+        DocumentChunkFtsEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class JarvisDatabase : RoomDatabase() {
@@ -27,6 +30,7 @@ abstract class JarvisDatabase : RoomDatabase() {
     abstract fun preferenceDao(): PreferenceDao
     abstract fun installedModelDao(): InstalledModelDao
     abstract fun agentAuditDao(): AgentAuditDao
+    abstract fun attachmentDao(): AttachmentDao
 
     companion object {
         @Volatile
@@ -114,6 +118,74 @@ abstract class JarvisDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `messages` ADD COLUMN `sourceNote` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `attachments` (
+                        `id` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `localFilePath` TEXT NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `extractedCharCount` INTEGER NOT NULL,
+                        `totalSections` INTEGER NOT NULL,
+                        `isPartiallyRead` INTEGER NOT NULL,
+                        `statusNote` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`conversationId`) REFERENCES `conversations`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_attachments_conversationId` ON `attachments` (`conversationId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `document_chunks` (
+                        `id` TEXT NOT NULL,
+                        `attachmentId` TEXT NOT NULL,
+                        `conversationId` TEXT NOT NULL,
+                        `chunkIndex` INTEGER NOT NULL,
+                        `sectionLabel` TEXT NOT NULL,
+                        `content` TEXT NOT NULL,
+                        PRIMARY KEY(`id`),
+                        FOREIGN KEY(`attachmentId`) REFERENCES `attachments`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`conversationId`) REFERENCES `conversations`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_document_chunks_attachmentId` ON `document_chunks` (`attachmentId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_document_chunks_conversationId` ON `document_chunks` (`conversationId`)"
+                )
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `document_chunks_fts` USING FTS4(`sectionLabel` TEXT NOT NULL, `content` TEXT NOT NULL, content=`document_chunks`)"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_document_chunks_fts_BEFORE_UPDATE BEFORE UPDATE ON `document_chunks` BEGIN DELETE FROM `document_chunks_fts` WHERE `docid`=OLD.`rowid`; END"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_document_chunks_fts_BEFORE_DELETE BEFORE DELETE ON `document_chunks` BEGIN DELETE FROM `document_chunks_fts` WHERE `docid`=OLD.`rowid`; END"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_document_chunks_fts_AFTER_UPDATE AFTER UPDATE ON `document_chunks` BEGIN INSERT INTO `document_chunks_fts`(`docid`, `sectionLabel`, `content`) VALUES (NEW.`rowid`, NEW.`sectionLabel`, NEW.`content`); END"
+                )
+                db.execSQL(
+                    "CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_document_chunks_fts_AFTER_INSERT AFTER INSERT ON `document_chunks` BEGIN INSERT INTO `document_chunks_fts`(`docid`, `sectionLabel`, `content`) VALUES (NEW.`rowid`, NEW.`sectionLabel`, NEW.`content`); END"
+                )
+                db.execSQL("INSERT INTO `document_chunks_fts`(`document_chunks_fts`) VALUES('rebuild')")
+            }
+        }
+
         fun getInstance(context: Context): JarvisDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -121,7 +193,7 @@ abstract class JarvisDatabase : RoomDatabase() {
                     JarvisDatabase::class.java,
                     "jarvis_local.db",
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

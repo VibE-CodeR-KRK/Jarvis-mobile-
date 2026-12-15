@@ -199,3 +199,65 @@ interface AgentAuditDao {
     @Query("SELECT COUNT(*) FROM agent_audits")
     suspend fun count(): Int
 }
+
+@Dao
+interface AttachmentDao {
+    @Query("SELECT * FROM attachments WHERE conversationId = :conversationId ORDER BY createdAt ASC")
+    fun observeAttachmentsForConversation(conversationId: String): Flow<List<AttachmentEntity>>
+
+    @Query("SELECT * FROM attachments WHERE conversationId = :conversationId ORDER BY createdAt ASC")
+    suspend fun getAttachmentsForConversation(conversationId: String): List<AttachmentEntity>
+
+    @Query("SELECT * FROM attachments WHERE id = :id LIMIT 1")
+    suspend fun getAttachmentById(id: String): AttachmentEntity?
+
+    @Query("SELECT localFilePath FROM attachments")
+    suspend fun getAllAttachmentFilePaths(): List<String>
+
+    @Query("SELECT localFilePath FROM attachments WHERE conversationId = :conversationId")
+    suspend fun getAttachmentFilePathsForConversation(conversationId: String): List<String>
+
+    @Query(
+        """
+        SELECT document_chunks.* FROM document_chunks
+        JOIN document_chunks_fts ON document_chunks.rowid = document_chunks_fts.rowid
+        WHERE document_chunks.conversationId = :conversationId
+          AND document_chunks_fts MATCH :ftsQuery
+        ORDER BY document_chunks.chunkIndex ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchChunksFts(
+        conversationId: String,
+        ftsQuery: String,
+        limit: Int = 6,
+    ): List<DocumentChunkEntity>
+
+    @Query(
+        """
+        SELECT * FROM document_chunks
+        WHERE conversationId = :conversationId
+        ORDER BY attachmentId ASC, chunkIndex ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getChunksForConversation(conversationId: String, limit: Int = 60): List<DocumentChunkEntity>
+
+    @Query("SELECT * FROM document_chunks WHERE attachmentId = :attachmentId ORDER BY chunkIndex ASC LIMIT :limit")
+    suspend fun getChunksForAttachment(attachmentId: String, limit: Int = 60): List<DocumentChunkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAttachment(attachment: AttachmentEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChunks(chunks: List<DocumentChunkEntity>)
+
+    @Query("DELETE FROM attachments WHERE id = :id")
+    suspend fun deleteAttachmentById(id: String)
+
+    @Query("DELETE FROM attachments WHERE conversationId = :conversationId")
+    suspend fun deleteAttachmentsForConversation(conversationId: String)
+
+    @Query("DELETE FROM attachments")
+    suspend fun deleteAllAttachments()
+}

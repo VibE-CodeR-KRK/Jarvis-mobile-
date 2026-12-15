@@ -19,6 +19,7 @@ object JarvisSampleCatalog {
 
     const val MODEL_ID_FAST = "qwen25-0.5b-q4km"
     const val MODEL_ID_BALANCED = "qwen25-1.5b-q4km"
+    const val MODEL_ID_GEMMA_3_1B = "gemma3-1b-it-q4km"
     const val MODEL_ID_SMART = "qwen25-3b-q4km"
 
     const val MIN_FREE_STORAGE_MARGIN_BYTES = 1_073_741_824L // 1 GiB
@@ -60,6 +61,16 @@ object JarvisSampleCatalog {
             licenseRestrictionNote = null,
             isCuratedOneTap = true,
         ),
+        MODEL_ID_GEMMA_3_1B to CatalogMetadata(
+            architecture = "gemma3",
+            license = "Gemma Terms of Use",
+            modelCardUrl = "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF",
+            compatibilitySummary = "Compact Gemma 3 1B model. Light on memory and fast on 8 GB phones.",
+            friendlyName = "Gemma 3 1B",
+            plainDescription = "Google Gemma 3 1B chat model — compact download with strong everyday answers.",
+            licenseRestrictionNote = "Subject to the Gemma Terms of Use (https://ai.google.dev/gemma/terms).",
+            isCuratedOneTap = true,
+        ),
         MODEL_ID_SMART to CatalogMetadata(
             architecture = "qwen2",
             license = "Qwen Research License",
@@ -90,12 +101,14 @@ object JarvisSampleCatalog {
         ),
     )
 
-    val curatedIds: List<String> = listOf(MODEL_ID_FAST, MODEL_ID_BALANCED, MODEL_ID_SMART)
+    val curatedIds: List<String> = listOf(MODEL_ID_FAST, MODEL_ID_GEMMA_3_1B, MODEL_ID_BALANCED, MODEL_ID_SMART)
 
     fun metadataFor(modelId: String): CatalogMetadata? = metadataOverlay[modelId]
 
     fun curatedModels(): List<LocalModelSpec> =
-        initialModels().filter { metadataOverlay[it.id]?.isCuratedOneTap == true }
+        initialModels()
+            .filter { metadataOverlay[it.id]?.isCuratedOneTap == true }
+            .sortedBy { curatedIds.indexOf(it.id) }
 
     fun friendlyNameFor(model: LocalModelSpec): String =
         metadataOverlay[model.id]?.friendlyName ?: model.displayName
@@ -211,6 +224,28 @@ object JarvisSampleCatalog {
             license = "Apache-2.0",
             modelCardUrl = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF",
             compatibilitySummary = "Recommended everyday assistant for 8 GB phones.",
+        ),
+        LocalModelSpec(
+            id = MODEL_ID_GEMMA_3_1B,
+            displayName = "Gemma 3 1B",
+            family = ModelFamily.GEMMA,
+            parameterCount = "1B",
+            quantization = QuantizationLevel.Q4_K_M,
+            format = ModelFormat.GGUF,
+            compatibleBackend = RuntimeBackend.LLAMA_CPP,
+            fileSizeGb = 806_058_240L / (1024f * 1024f * 1024f),
+            estimatedRamGb = 1.15f,
+            contextWindow = 4096,
+            tpsEstimateNote = "Fast compact option on 8 GB phones",
+            downloadState = ModelDownloadState.NOT_DOWNLOADED,
+            downloadUrl = "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/61333bac858461ec0c309b7baafdc408d7d2c381/gemma-3-1b-it-Q4_K_M.gguf",
+            expectedSha256 = "8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135",
+            expectedBytes = 806_058_240L,
+            notes = "Google Gemma 3 1B chat model — compact download with strong everyday answers.",
+            architecture = "gemma3",
+            license = "Gemma Terms of Use",
+            modelCardUrl = "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF",
+            compatibilitySummary = "Compact Gemma 3 1B model. Light on memory and fast on 8 GB phones.",
         ),
         LocalModelSpec(
             id = MODEL_ID_SMART,

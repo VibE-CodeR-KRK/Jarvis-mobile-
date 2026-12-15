@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import android.content.res.Configuration
 import com.example.agent.AgentExecutionController
+import com.example.attachments.AttachmentRepository
 import com.example.data.local.JarvisDatabase
 import com.example.data.repository.MemoryRepository
 import com.example.data.repository.ModelStorageRepository
@@ -18,6 +19,8 @@ class JarvisApplication : Application() {
     lateinit var database: JarvisDatabase
         private set
     lateinit var memoryRepository: MemoryRepository
+        private set
+    lateinit var attachmentRepository: AttachmentRepository
         private set
     lateinit var telemetryProvider: HardwareTelemetryProvider
         private set
@@ -42,6 +45,10 @@ class JarvisApplication : Application() {
             memoryFactDao = database.memoryFactDao(),
             preferenceDao = database.preferenceDao(),
             agentAuditDao = database.agentAuditDao(),
+        )
+        attachmentRepository = AttachmentRepository(
+            context = this,
+            attachmentDao = database.attachmentDao(),
         )
         telemetryProvider = HardwareTelemetryProvider(this)
         memoryPressureObserver = MemoryPressureObserver()

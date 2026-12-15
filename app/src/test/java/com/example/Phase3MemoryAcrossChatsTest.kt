@@ -86,6 +86,28 @@ class Phase3MemoryAcrossChatsTest {
     }
 
     @Test
+    fun `call me ignores non-name phrases while still capturing real names`() {
+        val ignored = listOf(
+            "call me tomorrow",
+            "call me when you are free",
+            "call me when the download finishes",
+        )
+        ignored.forEach { msg ->
+            val extracted = UserMemoryExtractor.extract(msg).candidates
+            assertFalse(
+                "Unexpected User Name from '$msg': $extracted",
+                extracted.any { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME },
+            )
+        }
+
+        val sam = UserMemoryExtractor.extract("Call me Sam").candidates
+        assertEquals("Sam", sam.firstOrNull { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME }?.content)
+
+        val samTomorrow = UserMemoryExtractor.extract("Call me Sam tomorrow").candidates
+        assertEquals("Sam", samTomorrow.firstOrNull { it.keyLabel == UserMemoryExtractor.KEY_USER_NAME }?.content)
+    }
+
+    @Test
     fun `sensitive data guard blocks passwords, api keys, cards, and government ids`() {
         val blockedInputs = listOf(
             "My password is superSecret123!",

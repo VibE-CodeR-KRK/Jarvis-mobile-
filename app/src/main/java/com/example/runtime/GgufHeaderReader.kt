@@ -72,6 +72,28 @@ object GgufHeaderReader {
         meta
     }
 
+    /**
+     * Validates a multimodal projector (`mmproj`) GGUF binary for `mtmd`.
+     * Accepts vision projector architectures such as `clip` while still rejecting `.part`,
+     * bad magic/version, or empty-tensor binaries.
+     */
+    fun validateMmprojForMtmd(file: File, allowStagingFile: Boolean = false): Result<GgufMetadata> = runCatching {
+        if (!allowStagingFile) {
+            require(!file.name.endsWith(".part", ignoreCase = true)) {
+                "Partially downloaded .part file cannot be validated or loaded."
+            }
+        }
+        val meta = readHeader(file).getOrThrow()
+        require(meta.tensorCount > 0L) {
+            "Vision projector GGUF file contains zero tensors."
+        }
+        val arch = meta.architecture?.trim()?.lowercase().orEmpty()
+        require(arch.isNotEmpty()) {
+            "Vision projector GGUF is missing general.architecture metadata."
+        }
+        meta
+    }
+
     fun readHeader(file: File): Result<GgufMetadata> = runCatching {
         require(file.exists() && file.length() >= 24L) {
             "GGUF file missing or truncated: ${file.name}"

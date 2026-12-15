@@ -568,6 +568,87 @@ class ModelStorageRepository(
             }
         } ?: (null to -1L)
     }
+
+    data class ImportedMmproj(
+        val filePath: String,
+        val displayName: String,
+        val architecture: String?,
+        val bytes: Long,
+    )
+
+    suspend fun importMmprojFromUri(uri: Uri): Result<ImportedMmproj> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (rawName, reportedSize) = resolveDisplayNameAndSize(uri)
+            val safeName = rawName?.substringAfterLast('/')?.substringAfterLast('\\')
+                ?.replace(Regex("[^A-Za-z0-9._\\- ]"), "_")
+                ?.trim()
+                ?.take(80)
+                ?.ifBlank { "mmproj.gguf" }
+                ?: "mmproj.gguf"
+            require(safeName.endsWith(".gguf", ignoreCase = true)) {
+                "Select a .gguf multimodal projector (mmproj) file."
+            }
+
+            val freeBytes = telemetryProvider.readFreeStorageBytes()
+            if (reportedSize > 0L && freeBytes > 0L &&
+                freeBytes < reportedSize + JarvisSampleCatalog.MIN_FREE_STORAGE_MARGIN_BYTES
+            ) {
+                throw IllegalStateException("Not enough free storage (keeps a 1 GB safety margin).")
+            }
+
+            val mmprojDir = File(modelsDir, "mmproj").apply { mkdirs() }
+            val stagingFile = File(mmprojDir, "mmproj-${UUID.randomUUID().toString().take(8)}.import.part")
+            val finalFile = File(mmprojDir, "active-mmproj.gguf")
+            var totalBytes = 0L
+
+            try {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IllegalArgumentException("Could not open the selected mmproj file.")
+                input.use { src ->
+                    FileOutputStream(stagingFile).use { dst ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = src.read(buf)
+                            if (read <= 0) break
+                            totalBytes += read
+                            dst.write(buf, 0, read)
+                        }
+                        dst.flush()
+                    }
+                }
+                val meta = com.example.runtime.GgufHeaderReader.validateMmprojForMtmd(
+                    stagingFile,
+                    allowStagingFile = true,
+                ).getOrThrow()
+
+                // Remove any older projector only after the new file passes validation.
+                if (finalFile.exists()) finalFile.delete()
+                check(stagingFile.renameTo(finalFile)) {
+                    "Could not move vision add-on into app-private storage."
+                }
+                ImportedMmproj(
+                    filePath = finalFile.absolutePath,
+                    displayName = safeName,
+                    architecture = meta.architecture,
+                    bytes = totalBytes,
+                )
+            } catch (t: Throwable) {
+                stagingFile.delete()
+                throw t
+            }
+        }
+    }
+
+    suspend fun deleteMmprojFile(path: String?) = withContext(Dispatchers.IO) {
+        if (path.isNullOrBlank()) return@withContext
+        runCatching {
+            val allowedRoot = File(modelsDir, "mmproj").canonicalPath
+            val file = File(path)
+            if (file.exists() && file.canonicalPath.startsWith(allowedRoot)) {
+                file.delete()
+            }
+        }
+    }
 }
 
 private fun InstalledModelEntity.toDomain(): LocalModelSpec {

@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -55,11 +58,20 @@ fun ModelManagerScreen(
     onDeleteModel: (String) -> Unit,
     onLoadModel: (String) -> Unit,
     onUnloadModel: () -> Unit,
+    onImportVisionProjector: (Uri) -> Unit,
+    onRemoveVisionProjector: () -> Unit,
     onOpenAdvanced: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var offlineConfirmTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
     var deleteDialogTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
+    val mmprojPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            onImportVisionProjector(uri)
+        }
+    }
 
     val freeStorageBytes = (state.hardwareProfile.freeStorageGb * 1024f * 1024f * 1024f).toLong()
     val curatedOrder = JarvisSampleCatalog.curatedIds
@@ -191,6 +203,16 @@ fun ModelManagerScreen(
         }
 
         item {
+            VisionProjectorCard(
+                mmprojName = state.visionMmprojName,
+                isVisionReady = state.isVisionReady,
+                activeModelName = state.activeModel?.let { JarvisSampleCatalog.friendlyNameFor(it) },
+                onImport = { mmprojPicker.launch(arrayOf("*/*")) },
+                onRemove = onRemoveVisionProjector,
+            )
+        }
+
+        item {
             HairlineCard(
                 onClick = onOpenAdvanced,
                 modifier = Modifier.testTag("models_open_advanced"),
@@ -218,6 +240,79 @@ fun ModelManagerScreen(
                         contentDescription = "Open advanced model options",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VisionProjectorCard(
+    mmprojName: String?,
+    isVisionReady: Boolean,
+    activeModelName: String?,
+    onImport: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    HairlineCard(modifier = Modifier.testTag("models_vision_card")) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Vision add-on (mmproj)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                TelemetryPill(
+                    label = when {
+                        isVisionReady -> "Sees images"
+                        mmprojName != null -> "Waiting"
+                        else -> "OCR only"
+                    },
+                    accentColor = when {
+                        isVisionReady -> NominalGreen
+                        mmprojName != null -> CautionAmber
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            Text(
+                text = when {
+                    isVisionReady && activeModelName != null ->
+                        "Active with $activeModelName ($mmprojName). Attached photos are analyzed visually offline."
+                    mmprojName != null && activeModelName != null ->
+                        "Saved $mmprojName, but it does not match $activeModelName. Images fall back to offline OCR."
+                    mmprojName != null ->
+                        "Saved $mmprojName. Load its matching vision GGUF model (such as SmolVLM, Qwen2.5-VL, or Gemma 3 4B) to enable visual chat."
+                    else ->
+                        "Optional: import a matching mmproj .gguf file to describe photos visually. Without it, PALM reads text in images via offline OCR."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onImport,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("models_import_mmproj_button"),
+                ) {
+                    Text(if (mmprojName == null) "Import mmproj" else "Replace")
+                }
+                if (mmprojName != null) {
+                    TextButton(
+                        onClick = onRemove,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.testTag("models_remove_mmproj_button"),
+                    ) {
+                        Text("Remove")
+                    }
                 }
             }
         }

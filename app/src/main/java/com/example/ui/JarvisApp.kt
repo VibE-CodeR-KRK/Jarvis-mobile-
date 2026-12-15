@@ -184,6 +184,9 @@ fun JarvisApp(
                         onStopGeneration = viewModel::stopGeneration,
                         onToggleMemoryInjection = viewModel::toggleMemoryInjection,
                         onOpenMemory = { navController.navigate(JarvisRoutes.MEMORY) },
+                        onAttachDocument = viewModel::attachDocument,
+                        onAttachImageForOcr = viewModel::attachImageForOcr,
+                        onRemoveAttachment = viewModel::removeAttachment,
                         onStartOneTapDownload = viewModel::startOneTapModelDownload,
                         onCancelDownload = viewModel::cancelDownload,
                         onLoadModel = viewModel::switchModel,
@@ -200,6 +203,8 @@ fun JarvisApp(
                         onDeleteModel = viewModel::deleteInstalledModel,
                         onLoadModel = { viewModel.loadModel(it, openChatOnSuccess = true) },
                         onUnloadModel = viewModel::unloadActiveModel,
+                        onImportVisionProjector = viewModel::importVisionProjector,
+                        onRemoveVisionProjector = viewModel::removeVisionProjector,
                         onOpenAdvanced = { navController.navigate(JarvisRoutes.ADVANCED) },
                     )
                 }

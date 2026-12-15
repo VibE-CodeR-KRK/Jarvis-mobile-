@@ -26,6 +26,19 @@ interface NativeLlamaBridge {
     fun requestCancel(handle: Long)
     fun unloadModel(handle: Long)
     fun readChatTemplate(handle: Long): String?
+
+    fun loadVisionProjector(handle: Long, mmprojPath: String, nThreads: Int): Boolean = false
+    fun unloadVisionProjector(handle: Long) {}
+    fun hasVisionProjector(handle: Long): Boolean = false
+    fun startVisionCompletion(
+        handle: Long,
+        prompt: String,
+        rgbBytes: ByteArray,
+        width: Int,
+        height: Int,
+        maxTokens: Int,
+        callback: NativeTokenCallback,
+    ): Int = -6
 }
 
 object LlamaCppBridge : NativeLlamaBridge {
@@ -88,6 +101,43 @@ object LlamaCppBridge : NativeLlamaBridge {
         return nativeReadChatTemplate(handle)
     }
 
+    override fun loadVisionProjector(handle: Long, mmprojPath: String, nThreads: Int): Boolean {
+        if (!nativeLoaded || handle == 0L) return false
+        return nativeLoadVisionProjector(handle, mmprojPath, nThreads)
+    }
+
+    override fun unloadVisionProjector(handle: Long) {
+        if (nativeLoaded && handle != 0L) {
+            nativeUnloadVisionProjector(handle)
+        }
+    }
+
+    override fun hasVisionProjector(handle: Long): Boolean {
+        if (!nativeLoaded || handle == 0L) return false
+        return nativeHasVisionProjector(handle)
+    }
+
+    override fun startVisionCompletion(
+        handle: Long,
+        prompt: String,
+        rgbBytes: ByteArray,
+        width: Int,
+        height: Int,
+        maxTokens: Int,
+        callback: NativeTokenCallback,
+    ): Int {
+        if (!nativeLoaded) return -100
+        return nativeStartVisionCompletion(
+            handle,
+            prompt.toByteArray(Charsets.UTF_8),
+            rgbBytes,
+            width,
+            height,
+            maxTokens,
+            callback,
+        )
+    }
+
     private external fun nativeLoadModel(
         modelPath: String,
         nCtx: Int,
@@ -107,4 +157,23 @@ object LlamaCppBridge : NativeLlamaBridge {
     private external fun nativeRequestCancel(handle: Long)
     private external fun nativeUnloadModel(handle: Long)
     private external fun nativeReadChatTemplate(handle: Long): String?
+
+    private external fun nativeLoadVisionProjector(
+        handle: Long,
+        mmprojPath: String,
+        nThreads: Int,
+    ): Boolean
+
+    private external fun nativeUnloadVisionProjector(handle: Long)
+    private external fun nativeHasVisionProjector(handle: Long): Boolean
+
+    private external fun nativeStartVisionCompletion(
+        handle: Long,
+        promptUtf8: ByteArray,
+        rgbBytes: ByteArray,
+        width: Int,
+        height: Int,
+        maxTokens: Int,
+        callback: NativeTokenCallback,
+    ): Int
 }

@@ -40,6 +40,15 @@ object UserMemoryExtractor {
         "from", "based", "living", "born", "years", "year", "into", "interested", "curious",
         "confused", "having", "getting", "doing", "thinking", "planning", "excited",
         "interested", "python", "kotlin", "java", "javascript", "android", "developer",
+        "when", "if", "unless", "until", "while", "whenever", "wherever", "because",
+        "tomorrow", "today", "tonight", "yesterday", "later", "soon", "now", "then",
+        "next", "last", "this", "that", "these", "those", "there", "again", "once",
+        "after", "before", "during", "around", "about", "asap", "maybe", "please",
+        "you", "your", "yours", "it", "its", "them", "they", "me", "us", "we",
+        "up", "out", "over", "home", "at", "in", "on", "by", "for", "with", "to",
+        "something", "anything", "everything", "nothing", "someone", "anyone",
+        "every", "each", "morning", "afternoon", "evening", "night",
+        "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
     )
 
     private val EXPLICIT_REMEMBER_REGEX = Regex(
@@ -383,7 +392,12 @@ object UserMemoryExtractor {
     }
 
     private fun trimTrailingFiller(raw: String): String {
-        val stopWords = setOf("and", "but", "so", "because", "please", "what", "who", "when", "where", "how", "i", "my")
+        val stopWords = setOf(
+            "and", "but", "so", "because", "please", "what", "who", "when", "where", "how",
+            "i", "my", "tomorrow", "today", "tonight", "later", "soon", "again", "now", "then",
+            "if", "after", "before", "once", "until", "while", "at", "on", "in", "by", "for",
+            "with", "from", "back", "up", "out", "over", "next", "this", "that", "asap",
+        )
         val words = raw.trim().split(Regex("\\s+")).toMutableList()
         while (words.size > 1 && words.last().lowercase(Locale.US).trimEnd(',', '.') in stopWords) {
             words.removeAt(words.lastIndex)

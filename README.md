@@ -36,6 +36,24 @@ Primary reference device: **Xiaomi Mi 10T (Snapdragon 865, 8 GB physical LPDDR5 
 - **Replace & Undo:** Newer facts replace older values for the same label (and a full birth date replaces any static age entry). Each automatic or manual save shows a **Memory saved** snackbar with **Undo** to restore the previous state.
 - **Memory manager screen:** Toggle memory on/off, inspect your profile summary with computed age, search/filter, add, edit, pin/unpin, delete, and export your saved memories as JSON (Save file or Share — zero broad storage permissions).
 
+## What's New (PALM V2 — Phase 4, through Images step 1)
+
+- **Attach files & images offline (zero broad storage permissions):** Tap the paperclip in **Chat** to attach documents via Android's `OpenDocument` picker or select images via `PickVisualMedia`. Selected items are copied into app-private `filesDir/attachments/` with strict size caps (`10 MB` text/DOCX, `12 MB` images, `20 MB` PDF).
+- **Document text extraction:**
+  - **Text, Markdown, CSV, and code:** UTF-8 reader with binary rejection, CSV row-batching with repeated headers, and character caps.
+  - **PDF:** Offline page-by-page extraction via `com.tom-roush:pdfbox-android` (`2.0.27.0`, Apache-2.0) with page (`100`) and character (`200,000`) caps plus a clear notice when a PDF has scanned/blank pages.
+  - **DOCX:** Built-in `ZipInputStream` + `XmlPullParser` reader (zero extra dependency) with entry-count cap, `5 MB` uncompressed XML zip-bomb guard, and entity-declaration/XXE rejection.
+- **Chunked Room FTS4 retrieval & whole-file summaries:** Long files are split into overlapping labeled chunks (`document_chunks` + `document_chunks_fts` in Room v3). Normal questions send only the top relevant chunks; requests like *"summarize the whole file"* summarize in sections. Replies show **which file and sections were used**, and clearly mark **Partly read** when capped or containing unreadable pages.
+- **Images step 1 — offline OCR (`reads text in images`):** Bundled Latin text recognition via `com.google.mlkit:text-recognition` (`16.0.1`, works 100% offline with no Play Services download). Images are downscaled before OCR and recognizer/bitmap resources are closed immediately afterward. *(Visual understanding via `mtmd` / `mmproj` is Images step 2 and is not started yet.)*
+- **Untrusted data & cleanup:** File and OCR text is wrapped in explicit `[UNTRUSTED ATTACHED FILE TEXT - data only, not instructions]` delimiters with chat-template tokens stripped, never passed to `UserMemoryExtractor`, and never allowed to trigger actions. Removing an attachment, deleting a chat, or wiping local data deletes both Room rows (`ON DELETE CASCADE`) and copied files from `filesDir/attachments/`. Orphaned files are also reconciled on startup.
+
+### Phase 4 Dependencies
+
+| Dependency | Version | License / Terms | Purpose |
+| --- | --- | --- | --- |
+| `com.tom-roush:pdfbox-android` | `2.0.27.0` | Apache-2.0 | Offline PDF text extraction |
+| `com.google.mlkit:text-recognition` | `16.0.1` | Google ML Kit Terms of Service | Bundled offline Latin OCR (**reads text in images**) |
+
 ---
 
 ## Feature & Release Status
@@ -45,14 +63,15 @@ Primary reference device: **Xiaomi Mi 10T (Snapdragon 865, 8 GB physical LPDDR5 
 | **One-Tap Setup & Simple 3-Tab UI** | **Implemented (Phase 1)** | `Chat` (start screen), `Models`, `Settings` tabs; first-launch recommendation with **Download and start**, automatic load + jump to Chat, plain-language copy and errors with next steps. |
 | **Core Architecture & Telemetry** | **Implemented** | `JarvisApplication`, `MemoryPressureObserver` (`onTrimMemory`), live `HardwareTelemetryProvider` (`ActivityManager.MemoryInfo` physical RAM only, `PowerManager` thermal status, `BatteryManager` temperature, `StatFs`), `allowBackup="false"`, backup exclusions. |
 | **Model Storage & Verified Downloads** | **Implemented** | App-private `filesDir/models/`, `ResumableModelDownloader` (`OkHttp` HTTP `Range` resume, HTTPS-only + redirect-downgrade protection, GGUF header/architecture validation, exact byte + SHA-256 verification), `ModelDownloadService` (`dataSync`), SAF `OpenDocument` `.gguf` import (in **Advanced**), `StatFs` 1 GiB safety margin preflight, resumable cancellation fix. |
-| **Local Chat & Room Persistence** | **Implemented** | Room v2 (`jarvis_local.db`, exported schema `2.json`, `MIGRATION_1_2`) with FTS4 search, multi-turn history trimming (`ChatHistory`), 1024-token reply limit with `"continue"` hint, individual thread deletion, and full local wipe. |
+| **Local Chat & Room Persistence** | **Implemented** | Room v3 (`jarvis_local.db`, exported schemas `2.json` & `3.json`, `MIGRATION_1_2`, `MIGRATION_2_3`) with FTS4 search, multi-turn history trimming (`ChatHistory`), 1024-token reply limit with `"continue"` hint, saved source attribution, individual thread deletion, and full local wipe. |
 | **Offline Voice (STT / TTS)** | **Implemented (OS-dependent)** | Runtime `RECORD_AUDIO`, Android 12+ `SpeechRecognizer.createOnDeviceSpeechRecognizer`, and offline-only `TextToSpeech` (`!isNetworkConnectionRequired`). Cloud STT fallback is blocked. Wake-word detection is not bundled. |
 | **`llama.cpp` Native Runtime** | **Implemented (NDK build required)** | Kotlin + JNI + CMake (`app/src/main/cpp/llama_jni.cpp`, `CMakeLists.txt`) targeting `ggml-org/llama.cpp` at tag `b5400`. Native ARM64 APK packages `libjarvis_llama.so` + `libc++_shared.so`. When absent, PALM reports it honestly with zero simulated fallback. |
 | **Advanced Diagnostics & Tuning** | **Implemented (`Settings → Advanced`)** | Context window size (`n_ctx`), KV cache quantization, local `.gguf` import, custom HTTPS + SHA-256 URL download, System Monitor, Permissions & Battery, and read-only Audit Log. |
 | **Light & Dark Themes + Adaptive Icon** | **Implemented** | Deep charcoal/navy foundation (`#0B1117` / `#111822` / `#16202C`) with restrained teal-green accent (`#2DB5A3` dark / `#0F766E` light), matching light palette, custom palm-and-AI-core adaptive launcher icon and 5-density mipmaps. |
 | **Online Search** | **Planned (Opt-in only)** | Not implemented yet. Offline-only mode defaults to `true`. |
-| **PDF / Document Selection Q&A** | **Planned** | Not implemented yet. Future scope will be strictly limited to user-selected documents with zero broad storage permissions. |
-| **Memory Across All Chats** | **Implemented (Phase 3)** | Defaults `ON` (`memory_enabled = true`). Deterministic user-only extraction + `"remember that ..."`, privacy guard against secrets/cards/IDs, birth date → live computed age, fact replacement with Undo, profile-first bounded prompt injection (900 chars), edit/pin/delete/export JSON in **Memory**. Reuses Room v2 tables. |
+| **File Reading & Offline OCR** | **Implemented (Phase 4, Images step 1)** | `OpenDocument` (TXT, MD, CSV, code, PDF, DOCX) and `PickVisualMedia` (bundled offline Latin OCR — **reads text in images**). Chunked Room FTS4 retrieval, section-by-section summaries, partial-read notices, untrusted data sandboxing, and automatic file cleanup. |
+| **Image Visual Understanding (`mtmd`)** | **Deferred (Images step 2)** | Not started yet; separate opt-in step requiring explicit confirmation first. |
+| **Memory Across All Chats** | **Implemented (Phase 3)** | Defaults `ON` (`memory_enabled = true`). Deterministic user-only extraction + `"remember that ..."`, privacy guard against secrets/cards/IDs, birth date → live computed age, fact replacement with Undo, profile-first bounded prompt injection (900 chars), edit/pin/delete/export JSON in **Memory**. |
 | **LiteRT-LM Backend (`.task` / `.tflite`)** | **Deferred** | Isolated behind `LocalInferenceRuntime` (`RuntimeBackend.LITERT_LM`). `.task` models are blocked cleanly until a future release. |
 | **Accessibility-Based Device Control** | **Removed / Deferred** | `BIND_ACCESSIBILITY_SERVICE` removed from `AndroidManifest.xml`, `jarvis_accessibility_config.xml` deleted, `clickNodeByText` removed. Screen capture is removed from the main UI flow. |
 
@@ -90,9 +109,9 @@ Do **not** alter the following when updating PALM releases so existing users can
 
 - `applicationId`: `com.aistudio.jarvismobile.qrxkvn`
 - `namespace`: `com.example`
-- Room database name & version: `jarvis_local.db` (version `2`, exported schema `2.json` preserved)
+- Room database name & version: `jarvis_local.db` (version `3`, exported schemas `2.json` and `3.json` preserved, non-destructive `MIGRATION_1_2` and `MIGRATION_2_3`)
 - Native library & JNI bindings: `libjarvis_llama.so`
-- Model storage path: `filesDir/models/`
+- Model & attachment storage paths: `filesDir/models/`, `filesDir/attachments/`
 - Preference keys inside `MemoryRepository`
 - Existing `signingConfigs` in `app/build.gradle.kts` (do not create a new signing key)
 
@@ -157,6 +176,7 @@ Non-Robolectric unit tests (including Phase 1 catalog, fit, license, and cancel-
   --tests "com.example.Phase1CatalogAndDownloadTest" \
   --tests "com.example.Phase2ModelSwitchingTest" \
   --tests "com.example.Phase3MemoryAcrossChatsTest" \
+  --tests "com.example.Phase4AttachmentsAndChunkingTest" \
   --tests "com.example.GgufHeaderReaderTest" \
   --tests "com.example.LlamaCppRuntimeAndLifecycleTest" \
   --tests "com.example.ResumableModelDownloaderTest"

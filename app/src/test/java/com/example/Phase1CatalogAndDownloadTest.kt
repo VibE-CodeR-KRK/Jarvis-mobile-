@@ -29,24 +29,42 @@ class Phase1CatalogAndDownloadTest {
     private val giB = 1_073_741_824L
 
     @Test
-    fun `curated catalog defines Fast Balanced Smart with friendly names and license warning on Smart`() {
+    fun `curated catalog defines Fast Gemma 3 1B Balanced Smart with license notices`() {
         val curated = JarvisSampleCatalog.curatedModels()
         assertEquals(
             listOf(
                 JarvisSampleCatalog.MODEL_ID_FAST,
+                JarvisSampleCatalog.MODEL_ID_GEMMA_3_1B,
                 JarvisSampleCatalog.MODEL_ID_BALANCED,
                 JarvisSampleCatalog.MODEL_ID_SMART,
             ),
             curated.map { it.id },
         )
-        assertEquals(listOf("Fast", "Balanced", "Smart"), curated.map { JarvisSampleCatalog.friendlyNameFor(it) })
+        assertEquals(
+            listOf("Fast", "Gemma 3 1B", "Balanced", "Smart"),
+            curated.map { JarvisSampleCatalog.friendlyNameFor(it) },
+        )
 
         val fast = curated[0]
-        val balanced = curated[1]
-        val smart = curated[2]
+        val gemma3 = curated[1]
+        val balanced = curated[2]
+        val smart = curated[3]
 
         assertNull(JarvisSampleCatalog.licenseRestrictionFor(fast))
         assertNull(JarvisSampleCatalog.licenseRestrictionFor(balanced))
+
+        assertEquals(
+            "https://huggingface.co/ggml-org/gemma-3-1b-it-GGUF/resolve/61333bac858461ec0c309b7baafdc408d7d2c381/gemma-3-1b-it-Q4_K_M.gguf",
+            gemma3.downloadUrl,
+        )
+        assertEquals("8ccc5cd1f1b3602548715ae25a66ed73fd5dc68a210412eea643eb20eb75a135", gemma3.expectedSha256)
+        assertEquals(806_058_240L, gemma3.expectedBytes)
+        assertEquals("gemma3", gemma3.architecture)
+        assertEquals("Gemma Terms of Use", gemma3.license)
+        val gemmaRestriction = JarvisSampleCatalog.licenseRestrictionFor(gemma3)
+        assertNotNull(gemmaRestriction)
+        assertTrue(gemmaRestriction!!.contains("Gemma Terms of Use", ignoreCase = true))
+
         val smartRestriction = JarvisSampleCatalog.licenseRestrictionFor(smart)
         assertNotNull(smartRestriction)
         assertTrue(smartRestriction!!.contains("non-commercial", ignoreCase = true))

@@ -11,6 +11,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.JarvisApplication
+import com.example.attachments.AttachmentKind
+import com.example.attachments.DocumentChunker
+import com.example.data.local.AttachmentEntity
 import com.example.runtime.ChatHistory
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MemoryFactEntity
@@ -66,6 +69,11 @@ data class JarvisUiState(
     val conversations: List<ConversationEntity> = emptyList(),
     val activeConversationId: String? = null,
     val activeMessages: List<MessageEntity> = emptyList(),
+    val activeAttachments: List<AttachmentEntity> = emptyList(),
+    val isProcessingAttachment: Boolean = false,
+    val isVisionReady: Boolean = false,
+    val visionMmprojName: String? = null,
+    val visionMmprojPath: String? = null,
     val streamingResponse: String? = null,
     val streamingTps: Float = 0f,
     val isGenerating: Boolean = false,
@@ -120,6 +128,7 @@ private data class ChatAndFilterSlice(
     val metricsTimeline: List<InferenceMetricsSnapshot> = emptyList(),
     val isSwitchingModel: Boolean = false,
     val switchingToModelName: String? = null,
+    val isProcessingAttachment: Boolean = false,
 )
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -127,6 +136,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     private val app = application as JarvisApplication
     private val memoryRepository = app.memoryRepository
+    private val attachmentRepository = app.attachmentRepository
     private val modelStorageRepository = app.modelStorageRepository
     private val telemetryProvider = app.telemetryProvider
     private val runtimeManager = app.runtimeManager
@@ -143,20 +153,35 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val _memorySavedEvents = MutableSharedFlow<MemorySavedNotice>(extraBufferCapacity = 4)
     val memorySavedEvents: SharedFlow<MemorySavedNotice> = _memorySavedEvents.asSharedFlow()
 
+    private val attemptedStartupAutoReload = java.util.concurrent.atomic.AtomicBoolean(false)
     private var generationJob: Job? = null
     private var stopJob: Job? = null
 
-    private val activeMessagesFlow = combine(
+    private val resolvedActiveConversationIdFlow = combine(
         uiSlice.map { it.activeConversationId }.distinctUntilChanged(),
         memoryRepository.conversations.map { it.firstOrNull()?.id }.distinctUntilChanged(),
     ) { selectedId, firstConvId ->
         selectedId ?: firstConvId
-    }
-        .distinctUntilChanged()
+    }.distinctUntilChanged()
+
+    private val activeMessagesFlow = resolvedActiveConversationIdFlow
         .flatMapLatest { convId ->
             if (convId == null) flowOf(emptyList())
             else memoryRepository.observeMessages(convId)
         }
+
+    private val activeAttachmentsFlow = resolvedActiveConversationIdFlow
+        .flatMapLatest { convId ->
+            if (convId == null) flowOf(emptyList())
+            else attachmentRepository.observeAttachments(convId)
+        }
+
+    private val activeConversationContentFlow = combine(
+        activeMessagesFlow,
+        activeAttachmentsFlow,
+    ) { messages, attachments ->
+        messages to attachments
+    }
 
     private val filteredMemoriesFlow = uiSlice
         .map { it.memorySearchQuery }
@@ -178,10 +203,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         runtimeManager.activeModel,
         runtimeManager.isGenerating,
         memoryRepository.conversations,
-        activeMessagesFlow,
+        activeConversationContentFlow,
         memoryListsFlow,
         memoryRepository.preferencesMap,
     ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val contentPair = values[5] as Pair<List<MessageEntity>, List<AttachmentEntity>>
         @Suppress("UNCHECKED_CAST")
         val memPair = values[6] as Pair<List<MemoryFactEntity>, List<MemoryFactEntity>>
         CoreStateBundle(
@@ -190,7 +217,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             activeModel = values[2] as LocalModelSpec?,
             isGenerating = values[3] as Boolean,
             conversations = values[4] as List<ConversationEntity>,
-            messages = values[5] as List<MessageEntity>,
+            messages = contentPair.first,
+            attachments = contentPair.second,
             memories = memPair.first,
             allMemories = memPair.second,
             prefs = values[7] as Map<String, String>,
@@ -232,7 +260,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         coreDataFlow,
         systemStateFlow,
         permissionSnapshotFlow,
-    ) { core, sys, perm ->
+        runtimeManager.isVisionReady,
+    ) { core, sys, perm, isVisionReady ->
         val slice = core.slice
         val prefs = core.prefs
         val offlineOnly = prefs[MemoryRepository.PREF_OFFLINE_ONLY]?.toBooleanStrictOrNull() ?: true
@@ -243,6 +272,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val darkTheme = prefs[MemoryRepository.PREF_DARK_THEME]?.toBooleanStrictOrNull() ?: true
         val kvQuant = prefs[MemoryRepository.PREF_KV_QUANT] ?: "Q8_0"
         val memoryEnabled = prefs[MemoryRepository.PREF_MEMORY_ENABLED]?.toBooleanStrictOrNull() ?: true
+        val visionMmprojPath = prefs[MemoryRepository.PREF_VISION_MMPROJ_PATH]?.takeIf { it.isNotBlank() }
+        val visionMmprojName = prefs[MemoryRepository.PREF_VISION_MMPROJ_NAME]?.takeIf { it.isNotBlank() }
 
         val resolvedModels = core.models.map { spec ->
             spec.copy(isLoaded = core.activeModel?.id == spec.id)
@@ -277,6 +308,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             conversations = core.conversations,
             activeConversationId = resolvedConvId,
             activeMessages = core.messages,
+            activeAttachments = core.attachments,
+            isProcessingAttachment = slice.isProcessingAttachment,
+            isVisionReady = isVisionReady,
+            visionMmprojName = visionMmprojName,
+            visionMmprojPath = visionMmprojPath,
             isGenerating = core.isGenerating,
             isSwitchingModel = slice.isSwitchingModel,
             switchingToModelName = slice.switchingToModelName,
@@ -334,6 +370,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             memoryRepository.ensureSeeded()
             modelStorageRepository.ensureCatalogSeededAndReconciled()
+            runCatching { attachmentRepository.reconcileOrphanedFiles() }
+            maybeAutoReloadLastModel()
         }
         viewModelScope.launch {
             memoryRepository.preferencesMap
@@ -564,35 +602,155 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 null
             }
 
+            val wantsWholeFileSummary = DocumentChunker.isWholeFileSummaryRequest(prompt)
+            val summaryPlan = if (wantsWholeFileSummary) {
+                attachmentRepository.buildWholeFileSummaryBatches(convId)
+            } else {
+                null
+            }
+            val attachmentContext = if (summaryPlan == null) {
+                attachmentRepository.buildPromptContext(convId, prompt)
+            } else {
+                null
+            }
+            val visionImage = if (summaryPlan == null && state.isVisionReady) {
+                val latestImg = attachmentRepository.getAttachments(convId)
+                    .lastOrNull {
+                        val k = AttachmentKind.fromStorage(it.kind)
+                        k == AttachmentKind.IMAGE_VISION || k == AttachmentKind.IMAGE_OCR
+                    }
+                if (latestImg != null) {
+                    withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.example.attachments.VisionImageDecoder.decodeToRgb(
+                            file = java.io.File(latestImg.localFilePath),
+                            displayName = latestImg.displayName,
+                        ).getOrNull()
+                    }
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+
             val fullText = StringBuilder()
             var lastTps = 0f
             var lastTtft = 0
             var totalTokens = 0
+            var sourceNote = when {
+                visionImage != null && !attachmentContext?.sourcesSummary.isNullOrBlank() ->
+                    "Used image (vision): ${visionImage.displayName} · ${attachmentContext?.sourcesSummary}"
+                visionImage != null ->
+                    "Used image (vision): ${visionImage.displayName}"
+                else -> attachmentContext?.sourcesSummary.orEmpty()
+            }
 
             var assistantSaved = false
             try {
-                runtimeManager.streamCompletion(
-                    prompt = prompt,
-                    injectedMemories = memories,
-                    screenContext = screenCtx,
-                    history = history,
-                    extraUserContext = unansweredUser,
-                ).collect { chunk ->
-                    if (chunk.hitTokenLimit) {
-                        uiSlice.update {
-                            it.copy(runtimeNotice = "Reply stopped at the length limit. Send \"continue\" for more.")
+                if (summaryPlan != null) {
+                    val sectionNotes = mutableListOf<String>()
+                    val allUsedSections = mutableListOf<String>()
+                    var batchHitLimit = false
+
+                    summaryPlan.batches.forEachIndexed { index, batch ->
+                        val header = if (summaryPlan.batches.size > 1) {
+                            "Summarizing section ${index + 1} of ${summaryPlan.batches.size}..."
+                        } else {
+                            "Summarizing ${summaryPlan.attachment.displayName}..."
+                        }
+                        streamingSlice.value = StreamingSlice(streamingResponse = header, streamingTps = lastTps)
+                        batch.chunks.forEach { allUsedSections.add(it.sectionLabel) }
+
+                        val sectionText = StringBuilder()
+                        val sectionPrompt = if (summaryPlan.batches.size == 1) {
+                            "Summarize the attached file clearly and concisely in plain English. Rely only on the excerpt."
+                        } else {
+                            "Summarize the key points in this section (part ${index + 1} of ${summaryPlan.batches.size}) in 2 to 4 short bullet points. Rely only on the excerpt."
+                        }
+                        runtimeManager.streamCompletion(
+                            prompt = sectionPrompt,
+                            injectedMemories = emptyList(),
+                            screenContext = null,
+                            history = emptyList(),
+                            extraUserContext = emptyList(),
+                            attachmentContext = batch,
+                        ).collect { chunk ->
+                            if (chunk.hitTokenLimit) batchHitLimit = true
+                            if (chunk.textDelta.isNotEmpty()) {
+                                sectionText.append(chunk.textDelta)
+                            }
+                            lastTps = chunk.tokensPerSecond
+                            lastTtft = chunk.ttftMs
+                            totalTokens += if (chunk.isFinished) chunk.totalTokens else 0
+                            val preview = if (summaryPlan.batches.size == 1) {
+                                sectionText.toString()
+                            } else {
+                                "$header\n\n$sectionText"
+                            }
+                            streamingSlice.value = StreamingSlice(
+                                streamingResponse = preview,
+                                streamingTps = chunk.tokensPerSecond,
+                            )
+                        }
+                        val cleanSummary = sectionText.toString().trim()
+                        if (cleanSummary.isNotEmpty()) {
+                            sectionNotes.add(cleanSummary)
                         }
                     }
-                    if (chunk.textDelta.isNotEmpty()) {
-                        fullText.append(chunk.textDelta)
+
+                    if (summaryPlan.batches.size == 1) {
+                        fullText.append(sectionNotes.firstOrNull().orEmpty())
+                    } else if (sectionNotes.isNotEmpty()) {
+                        val combined = sectionNotes.mapIndexed { idx, note ->
+                            "Section ${idx + 1}: $note"
+                        }.joinToString("\n")
+                        fullText.append(combined)
+                        if (summaryPlan.isPartiallyRead) {
+                            fullText.append("\n\nNote: This file was only partly read (${summaryPlan.batches.size} section groups summarized). Ask about specific parts to read more.")
+                        }
                     }
-                    lastTps = chunk.tokensPerSecond
-                    lastTtft = chunk.ttftMs
-                    totalTokens = chunk.totalTokens
-                    streamingSlice.value = StreamingSlice(
-                        streamingResponse = fullText.toString(),
-                        streamingTps = chunk.tokensPerSecond,
-                    )
+                    if (summaryPlan.batches.size == 1 && summaryPlan.isPartiallyRead && fullText.isNotEmpty()) {
+                        fullText.append("\n\nNote: This file was only partly read (${summaryPlan.attachment.statusNote})")
+                    }
+                    val sectionLabels = allUsedSections.distinct().take(6).joinToString(", ")
+                    val ocrSuffix = if (AttachmentKind.fromStorage(summaryPlan.attachment.kind) == AttachmentKind.IMAGE_OCR) {
+                        " (text read from image)"
+                    } else {
+                        ""
+                    }
+                    val partialSuffix = if (summaryPlan.isPartiallyRead) " · Partly read" else ""
+                    sourceNote = "Used: ${summaryPlan.attachment.displayName}$ocrSuffix ($sectionLabels)$partialSuffix"
+                    if (batchHitLimit) {
+                        uiSlice.update {
+                            it.copy(runtimeNotice = "Summary stopped at the length limit. Ask about a specific section for more.")
+                        }
+                    }
+                } else {
+                    runtimeManager.streamCompletion(
+                        prompt = prompt,
+                        injectedMemories = memories,
+                        screenContext = screenCtx,
+                        history = history,
+                        extraUserContext = unansweredUser,
+                        attachmentContext = attachmentContext,
+                        visionImage = visionImage,
+                    ).collect { chunk ->
+                        if (chunk.hitTokenLimit) {
+                            uiSlice.update {
+                                it.copy(runtimeNotice = "Reply stopped at the length limit. Send \"continue\" for more.")
+                            }
+                        }
+                        if (chunk.textDelta.isNotEmpty()) {
+                            fullText.append(chunk.textDelta)
+                        }
+                        lastTps = chunk.tokensPerSecond
+                        lastTtft = chunk.ttftMs
+                        totalTokens = chunk.totalTokens
+                        streamingSlice.value = StreamingSlice(
+                            streamingResponse = fullText.toString(),
+                            streamingTps = chunk.tokensPerSecond,
+                        )
+                    }
                 }
 
                 if (fullText.isNotEmpty()) {
@@ -606,6 +764,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         ttftMs = lastTtft,
                         tokenCount = totalTokens,
                         isSimulatedRuntime = false,
+                        sourceNote = sourceNote,
                     )
                     assistantSaved = true
                     uiSlice.update { slice ->
@@ -827,8 +986,51 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             if (uiState.value.activeModel?.id == modelId) {
                 runtimeManager.unloadActiveModel("Removed active model from memory.")
             }
+            val lastLoaded = memoryRepository.preferencesMap.first()[MemoryRepository.PREF_LAST_LOADED_MODEL_ID]
+            if (lastLoaded == modelId) {
+                memoryRepository.setPreference(MemoryRepository.PREF_LAST_LOADED_MODEL_ID, "")
+            }
             modelStorageRepository.deleteInstalledModelFiles(modelId)
             uiSlice.update { it.copy(runtimeNotice = "Deleted model files from this phone.") }
+        }
+    }
+
+    private suspend fun maybeAutoReloadLastModel() {
+        if (!attemptedStartupAutoReload.compareAndSet(false, true)) return
+        if (runtimeManager.activeModel.value != null) return
+        if (!runtimeManager.isNativeLlamaAvailable()) return
+        if (pendingAutoLoadModelId.value != null) return
+
+        val prefs = memoryRepository.preferencesMap.first()
+        val lastLoadedId = prefs[MemoryRepository.PREF_LAST_LOADED_MODEL_ID]
+        val models = modelStorageRepository.models.first()
+        val target = resolveLastLoadedModelForReload(lastLoadedId, models) ?: return
+        val friendlyName = JarvisSampleCatalog.friendlyNameFor(target)
+        val config = InferenceConfig(
+            contextWindow = prefs[MemoryRepository.PREF_CONTEXT_WINDOW]?.toIntOrNull() ?: 4096,
+            kvCacheQuant = prefs[MemoryRepository.PREF_KV_QUANT] ?: "Q8_0",
+            maxModelRamMb = prefs[MemoryRepository.PREF_MAX_MODEL_RAM_MB]?.toIntOrNull() ?: 3800,
+        )
+        val result = runtimeManager.loadModel(model = target, config = config)
+        when (result) {
+            is ModelLoadResult.Loaded -> {
+                val visionNote = tryAttachConfiguredVisionProjector()
+                val baseMsg = "Reloaded $friendlyName."
+                uiSlice.update { it.copy(runtimeNotice = visionNote?.let { n -> "$baseMsg $n" } ?: baseMsg) }
+            }
+            is ModelLoadResult.InsufficientRam -> {
+                uiSlice.update {
+                    it.copy(
+                        runtimeNotice = "Could not reload $friendlyName: needs about ${"%.1f".format(result.requiredMb / 1024f)} GB of memory, but only ${"%.1f".format(result.availableMb / 1024f)} GB is free (limit ${"%.1f".format(result.limitMb / 1024f)} GB). Close other apps or pick a smaller model."
+                    )
+                }
+            }
+            is ModelLoadResult.LoadError -> {
+                uiSlice.update { it.copy(runtimeNotice = "Could not reload $friendlyName. ${result.reason}") }
+            }
+            is ModelLoadResult.NotInstalled,
+            is ModelLoadResult.IncompatibleRuntime,
+            is ModelLoadResult.NativeUnavailable -> Unit
         }
     }
 
@@ -847,10 +1049,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             )
             val msg = when (result) {
                 is ModelLoadResult.Loaded -> {
+                    memoryRepository.setPreference(MemoryRepository.PREF_LAST_LOADED_MODEL_ID, target.id)
+                    val visionNote = tryAttachConfiguredVisionProjector()
                     if (openChatOnSuccess) {
                         _openChatEvents.tryEmit(Unit)
                     }
-                    "$friendlyName is ready to chat."
+                    visionNote?.let { "$friendlyName is ready to chat. $it" } ?: "$friendlyName is ready to chat."
                 }
                 is ModelLoadResult.IncompatibleRuntime -> result.reason
                 is ModelLoadResult.NotInstalled -> result.reason
@@ -897,9 +1101,13 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     is ModelLoadResult.LoadError -> r.reason
                 }
                 val notice = when {
-                    failureReason == null ->
-                        if (prevName != null) "Switched to $targetName. Your chat continues with earlier messages."
+                    failureReason == null -> {
+                        memoryRepository.setPreference(MemoryRepository.PREF_LAST_LOADED_MODEL_ID, target.id)
+                        val visionNote = tryAttachConfiguredVisionProjector()
+                        val base = if (prevName != null) "Switched to $targetName. Your chat continues with earlier messages."
                         else "$targetName is ready to chat."
+                        visionNote?.let { "$base $it" } ?: base
+                    }
                     prevName != null && switchResult.restoredPrevious ->
                         "Could not switch to $targetName: $failureReason Kept $prevName loaded."
                     prevName != null ->
@@ -989,8 +1197,145 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun attachDocument(uri: Uri) {
+        if (uiSlice.value.isProcessingAttachment) return
+        viewModelScope.launch {
+            uiSlice.update { it.copy(isProcessingAttachment = true) }
+            try {
+                val convId = ensureActiveConversationId()
+                attachmentRepository.attachDocument(convId, uri).fold(
+                    onSuccess = { att ->
+                        val partialPrefix = if (att.isPartiallyRead) "Partly read: " else "Attached "
+                        uiSlice.update {
+                            it.copy(runtimeNotice = "$partialPrefix${att.displayName}. ${att.statusNote}")
+                        }
+                    },
+                    onFailure = { err ->
+                        uiSlice.update {
+                            it.copy(runtimeNotice = err.message ?: "Could not read this file.")
+                        }
+                    },
+                )
+            } finally {
+                uiSlice.update { it.copy(isProcessingAttachment = false) }
+            }
+        }
+    }
+
+    fun attachImageForOcr(uri: Uri) {
+        if (uiSlice.value.isProcessingAttachment) return
+        viewModelScope.launch {
+            uiSlice.update { it.copy(isProcessingAttachment = true) }
+            try {
+                val convId = ensureActiveConversationId()
+                val visionReady = uiState.value.isVisionReady
+                attachmentRepository.attachImageForOcr(
+                    conversationId = convId,
+                    uri = uri,
+                    allowVisionWithoutText = visionReady,
+                ).fold(
+                    onSuccess = { att ->
+                        val label = if (visionReady) "Attached ${att.displayName} (ready for visual chat)" else "Attached ${att.displayName} (${att.statusNote})"
+                        uiSlice.update { it.copy(runtimeNotice = label) }
+                    },
+                    onFailure = { err ->
+                        uiSlice.update {
+                            it.copy(runtimeNotice = err.message ?: "Could not read text from this image.")
+                        }
+                    },
+                )
+            } finally {
+                uiSlice.update { it.copy(isProcessingAttachment = false) }
+            }
+        }
+    }
+
+    fun importVisionProjector(uri: Uri) {
+        viewModelScope.launch {
+            val previousPath = memoryRepository.preferencesMap.first()[MemoryRepository.PREF_VISION_MMPROJ_PATH]
+            modelStorageRepository.importMmprojFromUri(uri).fold(
+                onSuccess = { imported ->
+                    if (!previousPath.isNullOrBlank() && previousPath != imported.filePath) {
+                        modelStorageRepository.deleteMmprojFile(previousPath)
+                    }
+                    memoryRepository.setPreference(MemoryRepository.PREF_VISION_MMPROJ_PATH, imported.filePath)
+                    memoryRepository.setPreference(MemoryRepository.PREF_VISION_MMPROJ_NAME, imported.displayName)
+                    val notice = if (runtimeManager.activeModel.value != null) {
+                        runtimeManager.loadVisionProjector(imported.filePath).fold(
+                            onSuccess = { "Vision add-on (${imported.displayName}) is active." },
+                            onFailure = { err ->
+                                "Saved ${imported.displayName}, but it doesn't match the active model: ${err.message}"
+                            },
+                        )
+                    } else {
+                        "Saved vision add-on (${imported.displayName}). Load its matching model to enable visual chat."
+                    }
+                    uiSlice.update { it.copy(runtimeNotice = notice) }
+                },
+                onFailure = { err ->
+                    uiSlice.update {
+                        it.copy(runtimeNotice = err.message ?: "Could not import vision add-on file.")
+                    }
+                },
+            )
+        }
+    }
+
+    fun removeVisionProjector() {
+        viewModelScope.launch {
+            val path = memoryRepository.preferencesMap.first()[MemoryRepository.PREF_VISION_MMPROJ_PATH]
+            runtimeManager.unloadVisionProjector()
+            modelStorageRepository.deleteMmprojFile(path)
+            memoryRepository.setPreference(MemoryRepository.PREF_VISION_MMPROJ_PATH, "")
+            memoryRepository.setPreference(MemoryRepository.PREF_VISION_MMPROJ_NAME, "")
+            uiSlice.update { it.copy(runtimeNotice = "Removed vision add-on. Images will use offline OCR only.") }
+        }
+    }
+
+    private suspend fun tryAttachConfiguredVisionProjector(): String? {
+        val prefs = memoryRepository.preferencesMap.first()
+        val path = prefs[MemoryRepository.PREF_VISION_MMPROJ_PATH]?.takeIf { it.isNotBlank() } ?: return null
+        val name = prefs[MemoryRepository.PREF_VISION_MMPROJ_NAME]?.takeIf { it.isNotBlank() } ?: "vision add-on"
+        if (!java.io.File(path).exists()) {
+            memoryRepository.setPreference(MemoryRepository.PREF_VISION_MMPROJ_PATH, "")
+            memoryRepository.setPreference(MemoryRepository.PREF_VISION_MMPROJ_NAME, "")
+            return null
+        }
+        return runtimeManager.loadVisionProjector(path).fold(
+            onSuccess = { "Vision enabled ($name)." },
+            onFailure = { "Vision add-on ($name) does not match this model; using text & OCR only." },
+        )
+    }
+
+    fun removeAttachment(attachmentId: String) {
+        viewModelScope.launch {
+            val removed = attachmentRepository.removeAttachment(attachmentId)
+            if (removed) {
+                uiSlice.update { it.copy(runtimeNotice = "Attachment removed from this chat.") }
+            }
+        }
+    }
+
+    private suspend fun ensureActiveConversationId(): String {
+        val current = uiSlice.value.activeConversationId
+            ?: uiState.value.conversations.firstOrNull()?.id
+        if (current != null) {
+            uiSlice.update { it.copy(activeConversationId = current) }
+            return current
+        }
+        val activeModelId = uiState.value.activeModel?.id ?: "none"
+        val nextNumber = uiState.value.conversations.size + 1
+        val created = memoryRepository.createConversation(
+            title = "Local Session #$nextNumber",
+            modelId = activeModelId,
+        )
+        uiSlice.update { it.copy(activeConversationId = created) }
+        return created
+    }
+
     fun deleteConversation(id: String) {
         viewModelScope.launch {
+            attachmentRepository.deleteFilesForConversation(id)
             memoryRepository.deleteConversation(id)
             if (uiSlice.value.activeConversationId == id) {
                 uiSlice.update { it.copy(activeConversationId = null) }
@@ -1000,11 +1345,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearAllLocalMemory() {
         viewModelScope.launch {
+            attachmentRepository.deleteAllAttachmentFiles()
             memoryRepository.clearAllUserMemory()
             uiSlice.update {
                 it.copy(
                     activeConversationId = null,
-                    runtimeNotice = "Wiped conversations, memory facts, and agent logs from Room.",
+                    runtimeNotice = "Wiped conversations, attachments, memory facts, and logs.",
                 )
             }
         }
@@ -1102,6 +1448,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setKvQuant(quant: String) = viewModelScope.launch {
         memoryRepository.setPreference(MemoryRepository.PREF_KV_QUANT, quant)
     }
+
+    companion object {
+        internal fun resolveLastLoadedModelForReload(
+            lastLoadedModelId: String?,
+            models: List<LocalModelSpec>,
+        ): LocalModelSpec? {
+            val targetId = lastLoadedModelId?.trim().orEmpty()
+            if (targetId.isEmpty()) return null
+            val candidate = models.firstOrNull { it.id == targetId } ?: return null
+            if (candidate.compatibleBackend != RuntimeBackend.LLAMA_CPP) return null
+            if (!candidate.isInstalledOnDisk || candidate.localFilePath.isNullOrBlank()) return null
+            return candidate
+        }
+    }
 }
 
 private data class CoreStateBundle(
@@ -1111,6 +1471,7 @@ private data class CoreStateBundle(
     val isGenerating: Boolean,
     val conversations: List<ConversationEntity>,
     val messages: List<MessageEntity>,
+    val attachments: List<AttachmentEntity>,
     val memories: List<MemoryFactEntity>,
     val allMemories: List<MemoryFactEntity>,
     val prefs: Map<String, String>,

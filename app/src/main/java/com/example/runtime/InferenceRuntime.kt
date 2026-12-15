@@ -1,5 +1,6 @@
 package com.example.runtime
 
+import com.example.attachments.AttachmentPromptContext
 import com.example.data.local.MemoryFactEntity
 import com.example.domain.model.LocalModelSpec
 import com.example.domain.model.RuntimeBackend
@@ -26,6 +27,30 @@ data class InferenceConfig(
     val maxOutputTokens: Int = 1024,
 )
 
+data class VisionImageInput(
+    val width: Int,
+    val height: Int,
+    val rgbBytes: ByteArray,
+    val displayName: String,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VisionImageInput) return false
+        return width == other.width &&
+            height == other.height &&
+            displayName == other.displayName &&
+            rgbBytes.contentEquals(other.rgbBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = width
+        result = 31 * result + height
+        result = 31 * result + displayName.hashCode()
+        result = 31 * result + rgbBytes.contentHashCode()
+        return result
+    }
+}
+
 sealed class ModelLoadResult {
     data class Loaded(
         val model: LocalModelSpec,
@@ -46,6 +71,11 @@ interface LocalInferenceRuntime {
     fun isRuntimeAvailable(): Boolean
     suspend fun loadModel(model: LocalModelSpec, config: InferenceConfig): ModelLoadResult
     suspend fun unloadModel()
+    suspend fun loadVisionProjector(mmprojPath: String, threads: Int = 4): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Vision projector is not supported by this runtime."))
+    suspend fun unloadVisionProjector() {}
+    fun isVisionProjectorLoaded(): Boolean = false
+
     fun streamCompletion(
         prompt: String,
         model: LocalModelSpec,
@@ -54,5 +84,11 @@ interface LocalInferenceRuntime {
         screenContext: ScreenCaptureContext?,
         history: List<ChatTurn> = emptyList(),
         extraUserContext: List<String> = emptyList(),
+        attachmentContext: AttachmentPromptContext? = null,
+        visionImage: VisionImageInput? = null,
     ): Flow<InferenceChunk>
+
+    companion object {
+        const val VISION_IMAGE_MARKER = "<__image__>"
+    }
 }

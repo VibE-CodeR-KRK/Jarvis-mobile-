@@ -40,6 +40,7 @@ data class MessageEntity(
     val tokenCount: Int,
     val createdAt: Long,
     val isSimulatedRuntime: Boolean = false,
+    val sourceNote: String = "",
 )
 
 @Fts4(contentEntity = MessageEntity::class)
@@ -109,4 +110,65 @@ data class AgentAuditEntity(
     val confirmationPrompt: String?,
     val durationMs: Int?,
     val createdAt: Long,
+)
+
+@Entity(
+    tableName = "attachments",
+    foreignKeys = [
+        ForeignKey(
+            entity = ConversationEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["conversationId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("conversationId")],
+)
+data class AttachmentEntity(
+    @PrimaryKey val id: String,
+    val conversationId: String,
+    val displayName: String,
+    val mimeType: String,
+    val kind: String, // "TEXT", "PDF", "DOCX", "IMAGE_OCR"
+    val localFilePath: String,
+    val fileSizeBytes: Long,
+    val extractedCharCount: Int,
+    val totalSections: Int,
+    val isPartiallyRead: Boolean,
+    val statusNote: String,
+    val createdAt: Long,
+)
+
+@Entity(
+    tableName = "document_chunks",
+    foreignKeys = [
+        ForeignKey(
+            entity = AttachmentEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["attachmentId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+        ForeignKey(
+            entity = ConversationEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["conversationId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("attachmentId"), Index("conversationId")],
+)
+data class DocumentChunkEntity(
+    @PrimaryKey val id: String,
+    val attachmentId: String,
+    val conversationId: String,
+    val chunkIndex: Int,
+    val sectionLabel: String,
+    val content: String,
+)
+
+@Fts4(contentEntity = DocumentChunkEntity::class)
+@Entity(tableName = "document_chunks_fts")
+data class DocumentChunkFtsEntity(
+    val sectionLabel: String,
+    val content: String,
 )

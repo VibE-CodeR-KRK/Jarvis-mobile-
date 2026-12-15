@@ -43,6 +43,9 @@ class RuntimeManager(
     private val _isGenerating = MutableStateFlow(false)
     val isGenerating: StateFlow<Boolean> = _isGenerating.asStateFlow()
 
+    private val _isVisionReady = MutableStateFlow(false)
+    val isVisionReady: StateFlow<Boolean> = _isVisionReady.asStateFlow()
+
     private val _runtimeNotices = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val runtimeNotices: SharedFlow<String> = _runtimeNotices.asSharedFlow()
 
@@ -106,6 +109,7 @@ class RuntimeManager(
             if (_activeModel.value != null) {
                 llamaRuntime.unloadModel()
                 _activeModel.value = null
+                _isVisionReady.value = false
             }
             synchronized(policyLock) {
                 _isGenerating.value = false
@@ -115,6 +119,7 @@ class RuntimeManager(
             val result = llamaRuntime.loadModel(model, config)
             if (result is ModelLoadResult.Loaded) {
                 _activeModel.value = model.copy(isLoaded = true)
+                _isVisionReady.value = false
                 resetIdleTimer()
             }
             result
@@ -178,6 +183,7 @@ class RuntimeManager(
             if (previousModel != null) {
                 llamaRuntime.unloadModel()
                 _activeModel.value = null
+                _isVisionReady.value = false
             }
             synchronized(policyLock) {
                 _isGenerating.value = false
@@ -188,6 +194,7 @@ class RuntimeManager(
             val loadResult = llamaRuntime.loadModel(model, config)
             if (loadResult is ModelLoadResult.Loaded) {
                 _activeModel.value = model.copy(isLoaded = true)
+                _isVisionReady.value = false
                 resetIdleTimer()
                 return@withLock ModelSwitchResult(
                     result = loadResult,
@@ -239,6 +246,8 @@ class RuntimeManager(
         screenContext: ScreenCaptureContext?,
         history: List<ChatTurn> = emptyList(),
         extraUserContext: List<String> = emptyList(),
+        attachmentContext: com.example.attachments.AttachmentPromptContext? = null,
+        visionImage: VisionImageInput? = null,
     ): Flow<InferenceChunk> = flow {
         val session = lifecycleMutex.withLock {
             val model = _activeModel.value
@@ -266,6 +275,8 @@ class RuntimeManager(
                     screenContext = screenContext,
                     history = history,
                     extraUserContext = extraUserContext,
+                    attachmentContext = attachmentContext,
+                    visionImage = visionImage,
                 )
             )
         } finally {
@@ -356,6 +367,7 @@ class RuntimeManager(
             if (_activeModel.value != null) {
                 llamaRuntime.unloadModel()
                 _activeModel.value = null
+                _isVisionReady.value = false
                 synchronized(policyLock) {
                     _isGenerating.value = false
                     idleUnloadJob?.cancel()
@@ -364,6 +376,22 @@ class RuntimeManager(
                 _runtimeNotices.tryEmit(reason)
             }
         }
+    }
+
+    suspend fun loadVisionProjector(mmprojPath: String): Result<Unit> = lifecycleMutex.withLock {
+        if (_activeModel.value == null) {
+            _isVisionReady.value = false
+            return@withLock Result.failure(IllegalStateException("Load a model before enabling vision."))
+        }
+        val threads = synchronized(policyLock) { activeConfig.threads }
+        val result = llamaRuntime.loadVisionProjector(mmprojPath, threads = threads)
+        _isVisionReady.value = result.isSuccess
+        result
+    }
+
+    suspend fun unloadVisionProjector() = lifecycleMutex.withLock {
+        llamaRuntime.unloadVisionProjector()
+        _isVisionReady.value = false
     }
 
     private suspend fun cancelAndJoinIfExternal(job: Job?) {

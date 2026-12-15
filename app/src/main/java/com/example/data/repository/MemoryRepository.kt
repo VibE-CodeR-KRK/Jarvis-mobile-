@@ -208,6 +208,7 @@ class MemoryRepository(
         ttftMs: Int,
         tokenCount: Int,
         isSimulatedRuntime: Boolean,
+        sourceNote: String = "",
     ) {
         val now = System.currentTimeMillis()
         conversationDao.insertMessage(
@@ -223,6 +224,7 @@ class MemoryRepository(
                 tokenCount = tokenCount,
                 createdAt = now,
                 isSimulatedRuntime = isSimulatedRuntime,
+                sourceNote = sourceNote,
             )
         )
         conversationDao.touchConversation(conversationId, now)
@@ -382,6 +384,9 @@ class MemoryRepository(
         const val PREF_MAX_MODEL_RAM_MB = "max_model_ram_mb"
         const val PREF_MEMORY_ENABLED = "memory_enabled"
         const val PREF_SEEDED_STARTER_MEMORIES = "seeded_starter_memories"
+        const val PREF_LAST_LOADED_MODEL_ID = "last_loaded_model_id"
+        const val PREF_VISION_MMPROJ_PATH = "vision_mmproj_path"
+        const val PREF_VISION_MMPROJ_NAME = "vision_mmproj_name"
 
         val STARTER_MEMORY_IDS = setOf("mem-device-policy", "mem-offline-policy")
 

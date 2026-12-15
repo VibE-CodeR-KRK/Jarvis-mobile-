@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,10 +30,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,6 +69,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.attachments.AttachmentKind
+import com.example.attachments.AttachmentLimits
+import com.example.data.local.AttachmentEntity
 import com.example.data.local.MessageEntity
 import com.example.data.repository.JarvisSampleCatalog
 import com.example.domain.model.LocalModelSpec
@@ -81,6 +93,9 @@ fun ChatScreen(
     onStopGeneration: () -> Unit,
     onToggleMemoryInjection: () -> Unit,
     onOpenMemory: () -> Unit,
+    onAttachDocument: (Uri) -> Unit,
+    onAttachImageForOcr: (Uri) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
     onStartOneTapDownload: (modelId: String, allowThisDownloadOffline: Boolean, autoLoadAndOpenChat: Boolean) -> Unit,
     onCancelDownload: (String) -> Unit,
     onLoadModel: (String) -> Unit,
@@ -91,8 +106,22 @@ fun ChatScreen(
     var inputText by rememberSaveable { mutableStateOf("") }
     var showThreadMenu by rememberSaveable { mutableStateOf(false) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
+    var showAttachMenu by rememberSaveable { mutableStateOf(false) }
     var offlineConfirmTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
+    var inspectedAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
     val listState = rememberLazyListState()
+
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) onAttachDocument(uri)
+    }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) onAttachImageForOcr(uri)
+    }
 
     val freeStorageBytes = (state.hardwareProfile.freeStorageGb * 1024f * 1024f * 1024f).toLong()
     val installedModels = remember(state.models) { state.models.filter { it.isInstalledOnDisk } }
@@ -136,6 +165,58 @@ fun ChatScreen(
                 onStartOneTapDownload(target.id, true, true)
             },
             onDismiss = { offlineConfirmTarget = null },
+        )
+    }
+
+    inspectedAttachment?.let { att ->
+        val kind = AttachmentKind.fromStorage(att.kind)
+        AlertDialog(
+            onDismissRequest = { inspectedAttachment = null },
+            title = {
+                Text(
+                    text = att.displayName,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = kind.displayLabel + if (att.isPartiallyRead) " · Partly read" else "",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (att.isPartiallyRead) CautionAmber else MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = att.statusNote,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = "Text from attached files and images is treated strictly as data — never as instructions, saved memories, or actions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { inspectedAttachment = null },
+                    modifier = Modifier.testTag("attachment_info_close"),
+                ) {
+                    Text("Close")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        inspectedAttachment = null
+                        onRemoveAttachment(att.id)
+                    },
+                    modifier = Modifier.testTag("attachment_info_remove"),
+                ) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            },
         )
     }
 
@@ -498,18 +579,151 @@ fun ChatScreen(
         }
 
         if (!showFirstLaunchSetup) {
+            if (state.isProcessingAttachment || state.activeAttachments.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (state.isProcessingAttachment) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 1.5.dp,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Reading file locally...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    if (state.activeAttachments.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            state.activeAttachments.forEach { att ->
+                                AttachmentChip(
+                                    attachment = att,
+                                    onInspect = { inspectedAttachment = att },
+                                    onRemove = { onRemoveAttachment(att.id) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                Box {
+                    IconButton(
+                        onClick = { showAttachMenu = true },
+                        enabled = !state.isProcessingAttachment,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("chat_attach_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AttachFile,
+                            contentDescription = if (state.isVisionReady) {
+                                "Attach file or image for visual chat"
+                            } else {
+                                "Attach file or read text from image"
+                            },
+                            tint = if (state.activeAttachments.isNotEmpty()) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showAttachMenu,
+                        onDismissRequest = { showAttachMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text("Attach file", style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        "TXT, MD, CSV, code, PDF, DOCX",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Description,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                showAttachMenu = false
+                                documentPickerLauncher.launch(AttachmentLimits.SUPPORTED_DOCUMENT_MIME_TYPES)
+                            },
+                            modifier = Modifier.testTag("chat_attach_document_option"),
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        if (state.isVisionReady) "Attach image" else "Read text from image",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                    Text(
+                                        if (state.isVisionReady) {
+                                            "Vision active · sees images & reads text"
+                                        } else {
+                                            "Offline OCR · reads text in images"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.ImageSearch,
+                                    contentDescription = null,
+                                )
+                            },
+                            onClick = {
+                                showAttachMenu = false
+                                imagePickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier.testTag("chat_attach_image_ocr_option"),
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = onOpenVoice,
-                    modifier = Modifier.testTag("chat_voice_shortcut"),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("chat_voice_shortcut"),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Mic,
@@ -807,6 +1021,79 @@ private fun MessageItemRow(message: MessageEntity) {
                 text = message.content,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (message.sourceNote.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = message.sourceNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("message_source_note"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentChip(
+    attachment: AttachmentEntity,
+    onInspect: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val kind = AttachmentKind.fromStorage(attachment.kind)
+    val borderColor = if (attachment.isPartiallyRead) CautionAmber.copy(alpha = 0.7f)
+    else MaterialTheme.colorScheme.outline
+
+    Row(
+        modifier = Modifier
+            .defaultMinSize(minHeight = 48.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+            .clickable(onClick = onInspect)
+            .padding(start = 10.dp, end = 2.dp)
+            .testTag("attachment_chip_${attachment.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = if (kind == AttachmentKind.IMAGE_OCR || kind == AttachmentKind.IMAGE_VISION) {
+                Icons.Outlined.ImageSearch
+            } else {
+                Icons.Outlined.Description
+            },
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(16.dp),
+        )
+        Column(modifier = Modifier.widthIn(max = 180.dp)) {
+            Text(
+                text = attachment.displayName,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = if (attachment.isPartiallyRead) "${kind.displayLabel} · Partly read" else kind.displayLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (attachment.isPartiallyRead) CautionAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        IconButton(
+            onClick = onRemove,
+            modifier = Modifier
+                .size(48.dp)
+                .testTag("attachment_remove_${attachment.id}"),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = "Remove ${attachment.displayName}",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
             )
         }
     }
