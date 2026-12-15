@@ -183,7 +183,7 @@ fun ChatScreen(
             text = {
                 Text(
                     text = buildString {
-                        append("Only the question you type for your next message will be sent over HTTPS to DuckDuckGo.\n\n")
+                        append("Only the question you type for your next message will be sent over HTTPS to DuckDuckGo or Google News.\n\n")
                         append("Your saved memories, chat history, and attached files stay on this phone.")
                         if (state.offlineOnly) {
                             append("\n\nOffline mode stays on after this lookup.")

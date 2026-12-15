@@ -21,6 +21,8 @@ class WebSearchClient(
     private val allowLoopbackHttpForTesting: Boolean = false,
     private val baseHtmlEndpoint: String = DEFAULT_HTML_ENDPOINT,
     private val baseInstantEndpoint: String = DEFAULT_INSTANT_ENDPOINT,
+    private val baseNewsRssEndpoint: String = DEFAULT_NEWS_RSS_ENDPOINT,
+    private val baseNewsSearchRssEndpoint: String = DEFAULT_NEWS_SEARCH_RSS_ENDPOINT,
     private val httpClient: OkHttpClient = buildDefaultClient(allowLoopbackHttpForTesting),
 ) {
 
@@ -32,14 +34,23 @@ class WebSearchClient(
             is SafeQueryResult.Valid -> {
                 val query = safeQuery.query
                 try {
-                    val htmlResults = fetchHtmlResults(query)
+                    if (isNewsQuery(query)) {
+                        val newsResults = fetchGoogleNewsRss(query)
+                        if (newsResults.isNotEmpty()) {
+                            val ctx = buildPromptContext(query, newsResults, "Google News")
+                            if (ctx != null) return@withContext WebSearchOutcome.Success(ctx)
+                        }
+                    }
+                    val keywordQuery = extractKeywordQuery(query).ifBlank { query }
+                    val freshness = resolveDuckDuckGoFreshness(query)
+                    val htmlResults = fetchHtmlResults(keywordQuery, freshness)
                     if (htmlResults.isNotEmpty()) {
-                        val ctx = buildPromptContext(query, htmlResults, "DuckDuckGo")
+                        val ctx = buildPromptContext(keywordQuery, htmlResults, "DuckDuckGo")
                         if (ctx != null) return@withContext WebSearchOutcome.Success(ctx)
                     }
-                    val instantResults = fetchInstantResults(query)
+                    val instantResults = fetchInstantResults(keywordQuery)
                     if (instantResults.isNotEmpty()) {
-                        val ctx = buildPromptContext(query, instantResults, "DuckDuckGo Instant Answer")
+                        val ctx = buildPromptContext(keywordQuery, instantResults, "DuckDuckGo Instant Answer")
                         if (ctx != null) return@withContext WebSearchOutcome.Success(ctx)
                     }
                     WebSearchOutcome.Empty(query)
@@ -56,11 +67,37 @@ class WebSearchClient(
         }
     }
 
-    private fun fetchHtmlResults(query: String): List<WebSearchResult> {
+    private fun fetchGoogleNewsRss(query: String): List<WebSearchResult> {
+        val regionCode = resolveNewsRegionCode(query)
+        val topicKeywords = extractNewsTopicKeywords(query)
+        val url = if (topicKeywords.isBlank()) {
+            val base = baseNewsRssEndpoint.toHttpUrlOrNull() ?: return emptyList()
+            base.newBuilder()
+                .addQueryParameter("hl", "en-$regionCode")
+                .addQueryParameter("gl", regionCode)
+                .addQueryParameter("ceid", "$regionCode:en")
+                .build()
+        } else {
+            val base = baseNewsSearchRssEndpoint.toHttpUrlOrNull() ?: return emptyList()
+            base.newBuilder()
+                .addQueryParameter("q", "$topicKeywords when:2d")
+                .addQueryParameter("hl", "en-$regionCode")
+                .addQueryParameter("gl", regionCode)
+                .addQueryParameter("ceid", "$regionCode:en")
+                .build()
+        }
+        val body = executeSafeGet(url, accept = "application/rss+xml, application/xml, text/xml") ?: return emptyList()
+        return parseGoogleNewsRss(body)
+    }
+
+    private fun fetchHtmlResults(query: String, freshness: String? = null): List<WebSearchResult> {
         val baseUrl = baseHtmlEndpoint.toHttpUrlOrNull() ?: return emptyList()
-        val url = baseUrl.newBuilder()
+        val builder = baseUrl.newBuilder()
             .addQueryParameter("q", query)
-            .build()
+        if (!freshness.isNullOrBlank()) {
+            builder.addQueryParameter("df", freshness)
+        }
+        val url = builder.build()
         val body = executeSafeGet(url, accept = "text/html") ?: return emptyList()
         return parseDuckDuckGoHtml(body)
     }
@@ -118,10 +155,13 @@ class WebSearchClient(
     companion object {
         const val DEFAULT_HTML_ENDPOINT = "https://html.duckduckgo.com/html/"
         const val DEFAULT_INSTANT_ENDPOINT = "https://api.duckduckgo.com/"
+        const val DEFAULT_NEWS_RSS_ENDPOINT = "https://news.google.com/rss"
+        const val DEFAULT_NEWS_SEARCH_RSS_ENDPOINT = "https://news.google.com/rss/search"
 
         val ALLOWED_SEARCH_HOSTS = setOf(
             "html.duckduckgo.com",
             "api.duckduckgo.com",
+            "news.google.com",
         )
 
         private val CONTROL_CHARS = Regex("[\\u0000-\\u001F\\u007F]")
@@ -142,6 +182,48 @@ class WebSearchClient(
         private val DDG_BLOCK_REGEX = Regex(
             "<div[^>]*class=\"[^\"]*result(?:\\s+results_links|\\s+result--|\\s+web-result)[^\"]*\"[^>]*>",
             RegexOption.IGNORE_CASE,
+        )
+        private val RSS_ITEM_REGEX = Regex(
+            "<item\\b[^>]*>(.*?)</item>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val RSS_TITLE_REGEX = Regex(
+            "<title[^>]*>(.*?)</title>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val RSS_LINK_REGEX = Regex(
+            "<link[^>]*>(.*?)</link>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val RSS_PUBDATE_REGEX = Regex(
+            "<pubDate[^>]*>(.*?)</pubDate>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val RSS_SOURCE_REGEX = Regex(
+            "<source[^>]*>(.*?)</source>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+        )
+        private val NEWS_QUERY_REGEX = Regex(
+            "\\b(news|headline|headlines|breaking|top\\s+stories|current\\s+events|happened\\s+today|what\\s+happened)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val DAILY_FRESHNESS_REGEX = Regex(
+            "\\b(today|today'?s|breaking|right\\s+now|yesterday)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val WEEKLY_FRESHNESS_REGEX = Regex(
+            "\\b(latest|recent|recently|this\\s+week|current|newest|update|updates)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+        private val CONVERSATIONAL_STOP_WORDS = setOf(
+            "tell", "me", "an", "a", "the", "is", "are", "was", "were", "what", "whats",
+            "please", "can", "you", "give", "show", "find", "me", "about", "that", "this",
+            "some", "any", "important", "big", "major", "good", "interesting", "one",
+        )
+        private val NEWS_FILLER_WORDS = CONVERSATIONAL_STOP_WORDS + setOf(
+            "news", "headline", "headlines", "breaking", "top", "story", "stories",
+            "happened", "happening", "today", "todays", "latest", "recent", "currently",
+            "current", "events", "event", "right", "now", "in", "on", "of", "for", "from",
         )
 
         private fun buildDefaultClient(allowLoopbackHttpForTesting: Boolean): OkHttpClient =
@@ -188,6 +270,107 @@ class WebSearchClient(
             }
             val capped = cleaned.take(WebSearchLimits.MAX_QUERY_CHARS).trim()
             return if (capped.isEmpty()) SafeQueryResult.Empty else SafeQueryResult.Valid(capped)
+        }
+
+        fun isNewsQuery(query: String): Boolean = NEWS_QUERY_REGEX.containsMatchIn(query)
+
+        fun resolveDuckDuckGoFreshness(query: String): String? = when {
+            DAILY_FRESHNESS_REGEX.containsMatchIn(query) -> "d"
+            WEEKLY_FRESHNESS_REGEX.containsMatchIn(query) -> "w"
+            else -> null
+        }
+
+        fun extractKeywordQuery(rawQuery: String): String {
+            val tokens = rawQuery
+                .replace(Regex("[^A-Za-z0-9\\s'-]"), " ")
+                .trim()
+                .split(WHITESPACE_RUN)
+                .filter { it.isNotBlank() && it.lowercase() !in CONVERSATIONAL_STOP_WORDS }
+            return tokens.joinToString(" ").trim()
+        }
+
+        fun extractNewsTopicKeywords(rawQuery: String): String {
+            val tokens = rawQuery
+                .replace(Regex("[^A-Za-z0-9\\s'-]"), " ")
+                .trim()
+                .split(WHITESPACE_RUN)
+                .filter { it.isNotBlank() && it.lowercase() !in NEWS_FILLER_WORDS }
+            return tokens.joinToString(" ").trim()
+        }
+
+        private fun resolveNewsRegionCode(query: String): String {
+            val lower = query.lowercase()
+            return when {
+                Regex("\\b(india|indian|mumbai|delhi|bengaluru)\\b").containsMatchIn(lower) -> "IN"
+                Regex("\\b(uk|britain|england|london)\\b").containsMatchIn(lower) -> "GB"
+                Regex("\\b(australia|sydney|melbourne)\\b").containsMatchIn(lower) -> "AU"
+                Regex("\\b(canada|toronto|vancouver)\\b").containsMatchIn(lower) -> "CA"
+                else -> {
+                    val country = java.util.Locale.getDefault().country.uppercase()
+                    if (country.length == 2 && country.all { it in 'A'..'Z' }) country else "US"
+                }
+            }
+        }
+
+        fun parseGoogleNewsRss(xml: String, maxResults: Int = WebSearchLimits.MAX_RESULTS): List<WebSearchResult> {
+            if (xml.isBlank()) return emptyList()
+            val results = mutableListOf<WebSearchResult>()
+            val seenTitles = HashSet<String>()
+
+            for (match in RSS_ITEM_REGEX.findAll(xml)) {
+                if (results.size >= maxResults) break
+                val itemXml = match.groupValues[1]
+                val rawTitle = unwrapCdata(RSS_TITLE_REGEX.find(itemXml)?.groupValues?.getOrNull(1).orEmpty())
+                val rawLink = unwrapCdata(RSS_LINK_REGEX.find(itemXml)?.groupValues?.getOrNull(1).orEmpty()).trim()
+                val rawPubDate = unwrapCdata(RSS_PUBDATE_REGEX.find(itemXml)?.groupValues?.getOrNull(1).orEmpty())
+                val rawSource = unwrapCdata(RSS_SOURCE_REGEX.find(itemXml)?.groupValues?.getOrNull(1).orEmpty())
+
+                val safeUrl = resolveSafeResultUrl(rawLink) ?: continue
+                val cleanTitle = sanitizeWebText(rawTitle, WebSearchLimits.MAX_TITLE_CHARS)
+                if (cleanTitle.isBlank()) continue
+                val dedupeKey = cleanTitle.lowercase()
+                if (!seenTitles.add(dedupeKey)) continue
+
+                val cleanSource = sanitizeWebText(rawSource, 48).ifBlank {
+                    cleanTitle.substringAfterLast(" - ", missingDelimiterValue = "").take(48).trim()
+                }.ifBlank { extractDisplayDomain(safeUrl) }
+                val cleanDate = sanitizeWebText(rawPubDate, 40)
+                val headlineOnly = if (cleanTitle.endsWith(" - $cleanSource")) {
+                    cleanTitle.removeSuffix(" - $cleanSource").trim()
+                } else {
+                    cleanTitle
+                }
+                val snippet = buildString {
+                    append("Headline from ")
+                    append(cleanSource)
+                    if (cleanDate.isNotBlank()) {
+                        append(" (published ")
+                        append(cleanDate)
+                        append(')')
+                    }
+                    append(": ")
+                    append(headlineOnly)
+                }.take(WebSearchLimits.MAX_SNIPPET_CHARS)
+
+                results.add(
+                    WebSearchResult(
+                        title = headlineOnly,
+                        url = safeUrl,
+                        domain = cleanSource,
+                        snippet = snippet,
+                    )
+                )
+            }
+            return results
+        }
+
+        private fun unwrapCdata(raw: String): String {
+            val trimmed = raw.trim()
+            return if (trimmed.startsWith("<![CDATA[") && trimmed.endsWith("]]>")) {
+                trimmed.removePrefix("<![CDATA[").removeSuffix("]]>").trim()
+            } else {
+                trimmed
+            }
         }
 
         fun sanitizeWebText(raw: String, maxChars: Int): String {

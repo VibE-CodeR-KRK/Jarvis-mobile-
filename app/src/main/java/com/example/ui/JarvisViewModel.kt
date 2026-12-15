@@ -718,6 +718,31 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
+            val directClockAnswer = if (summaryPlan == null && visionImage == null && pendingAttachments.isEmpty()) {
+                com.example.search.LiveClockHelper.tryAnswerDateTime(prompt)
+            } else {
+                null
+            }
+            if (directClockAnswer != null) {
+                memoryRepository.appendMessage(
+                    conversationId = convId,
+                    role = "ASSISTANT",
+                    content = directClockAnswer.text,
+                    modelName = "PALM Live Clock",
+                    backendName = activeModel.compatibleBackend.displayName,
+                    tokensPerSec = 0f,
+                    ttftMs = 0,
+                    tokenCount = 0,
+                    isSimulatedRuntime = false,
+                    sourceNote = directClockAnswer.sourceNote,
+                )
+                if (generationJob === currentJob) {
+                    generationJob = null
+                    streamingSlice.value = StreamingSlice()
+                }
+                return@launch
+            }
+
             val webSearchContext = if (shouldSearchWeb && summaryPlan == null && !shouldExplainNoVision) {
                 uiSlice.update { it.copy(isSearchingWeb = true) }
                 streamingSlice.value = StreamingSlice(streamingResponse = "Searching the web...", streamingTps = 0f)

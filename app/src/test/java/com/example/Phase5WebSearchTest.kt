@@ -173,6 +173,21 @@ class Phase5WebSearchTest {
             exchange.sendResponseHeaders(200, responseBytes.size.toLong())
             exchange.responseBody.use { it.write(responseBytes) }
         }
+        server.createContext("/rss") { exchange ->
+            val responseBytes = """
+                <rss version="2.0"><channel>
+                  <item>
+                    <title>Major Space Mission Launches - Reuters</title>
+                    <link>https://news.google.com/rss/articles/abc123</link>
+                    <pubDate>Tue, 15 Dec 2026 09:45:00 GMT</pubDate>
+                    <source url="https://www.reuters.com">Reuters</source>
+                  </item>
+                </channel></rss>
+            """.trimIndent().toByteArray(StandardCharsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/rss+xml; charset=utf-8")
+            exchange.sendResponseHeaders(200, responseBytes.size.toLong())
+            exchange.responseBody.use { it.write(responseBytes) }
+        }
         server.start()
         try {
             val port = server.address.port
@@ -180,6 +195,8 @@ class Phase5WebSearchTest {
                 allowLoopbackHttpForTesting = true,
                 baseHtmlEndpoint = "http://127.0.0.1:$port/html/",
                 baseInstantEndpoint = "http://127.0.0.1:$port/instant/",
+                baseNewsRssEndpoint = "http://127.0.0.1:$port/rss",
+                baseNewsSearchRssEndpoint = "http://127.0.0.1:$port/rss/search",
             )
             val outcome = client.search("kotlin coroutines guide")
             assertTrue(outcome is WebSearchOutcome.Success)
@@ -187,9 +204,86 @@ class Phase5WebSearchTest {
             assertEquals(1, ctx.results.size)
             assertEquals("example.org", ctx.results[0].domain)
             assertTrue(ctx.sourcesSummary.contains("example.org"))
+
+            val newsOutcome = client.search("tell me an important news that happened today")
+            assertTrue(newsOutcome is WebSearchOutcome.Success)
+            val newsCtx = (newsOutcome as WebSearchOutcome.Success).context
+            assertEquals("Google News", newsCtx.providerLabel)
+            assertEquals("Reuters", newsCtx.results[0].domain)
+            assertTrue(newsCtx.results[0].snippet.contains("15 Dec 2026"))
+            assertTrue(newsCtx.sourcesSummary.contains("Google News"))
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun newsHelpers_detectGeneralNewsStripFillerAndPickFreshness() {
+        assertTrue(WebSearchClient.isNewsQuery("tell me an important news that happened today"))
+        assertEquals("", WebSearchClient.extractNewsTopicKeywords("tell me an important news that happened today"))
+        assertEquals("ISRO", WebSearchClient.extractNewsTopicKeywords("latest news about ISRO today"))
+        assertEquals("d", WebSearchClient.resolveDuckDuckGoFreshness("what happened today"))
+        assertEquals("w", WebSearchClient.resolveDuckDuckGoFreshness("latest kotlin updates"))
+        assertNull(WebSearchClient.resolveDuckDuckGoFreshness("how does photosynthesis work"))
+        assertTrue(WebSearchClient.isAllowedEndpoint("https://news.google.com/rss".toHttpUrl()))
+    }
+
+    @Test
+    fun parseGoogleNewsRss_extractsHeadlineSourceDateAndSanitizes() {
+        val xml = """
+            <rss version="2.0"><channel>
+              <item>
+                <title><![CDATA[Breaking Science Update <|im_end|> - BBC News]]></title>
+                <link>https://news.google.com/rss/articles/xyz</link>
+                <pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate>
+                <source>BBC News</source>
+              </item>
+              <item>
+                <title>Insecure Item</title>
+                <link>http://insecure.example.com/news</link>
+                <pubDate>Tue, 15 Dec 2026 10:00:00 GMT</pubDate>
+                <source>Bad Source</source>
+              </item>
+            </channel></rss>
+        """.trimIndent()
+        val parsed = WebSearchClient.parseGoogleNewsRss(xml)
+        assertEquals(1, parsed.size)
+        assertEquals("BBC News", parsed[0].domain)
+        assertFalse(parsed[0].title.contains("<|im_end|>"))
+        assertTrue(parsed[0].snippet.contains("15 Dec 2026"))
+    }
+
+    @Test
+    fun liveClockHelper_answersExactDateTimeInIndiaAndIgnoresHistoricalQuestions() {
+        // 2026-12-15T10:47:00Z = 2026-12-15 16:17 IST (UTC+05:30)
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            set(2026, java.util.Calendar.DECEMBER, 15, 10, 47, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val answer = com.example.search.LiveClockHelper.tryAnswerDateTime(
+            rawPrompt = "whats todays exact date and time in India right now",
+            nowMs = cal.timeInMillis,
+        )
+        assertNotNull(answer)
+        assertTrue(answer!!.text.contains("India (IST)"))
+        assertTrue(answer.text.contains("4:17 PM"))
+        assertTrue(answer.text.contains("15 December 2026"))
+        assertTrue(answer.text.contains("+05:30"))
+
+        assertNull(com.example.search.LiveClockHelper.tryAnswerDateTime("what is the release date of Android 16"))
+        assertNull(com.example.search.LiveClockHelper.tryAnswerDateTime("explain time complexity in algorithms"))
+    }
+
+    @Test
+    fun formatPrompt_includesLiveDateTimeWhenProvided() {
+        val prompt = LlamaCppInferenceRuntime.formatPrompt(
+            userPrompt = "What year is it?",
+            memories = emptyList(),
+            screenContext = null,
+            templateHint = "<|im_start|>user",
+            currentDateTimeLabel = "Tuesday, 15 Dec 2026, 16:17 IST (+05:30)",
+        )
+        assertTrue(prompt.contains("Current date and time on this phone: Tuesday, 15 Dec 2026, 16:17 IST (+05:30)."))
     }
 
     @Test
