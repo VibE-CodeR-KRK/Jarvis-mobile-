@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.core.content.FileProvider
 import com.example.data.local.MessageEntity
+import com.example.memory.SensitiveDataGuard
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -14,19 +15,46 @@ import java.util.Locale
 /**
  * Pure-Kotlin and Android SAF exporter for conversation history in Markdown and JSON formats.
  * Zero broad storage permissions; uses private cache with FileProvider for sharing.
+ * Strips secret-screen notices and any messages containing detected secrets before export.
  */
 object ChatTextExporter {
 
     private const val SHARE_CACHE_DIR = "chat_exports"
+    private const val PRIVACY_GUARD_MODEL = "PALM Privacy Guard"
+
+    fun filterExportableMessages(messages: List<MessageEntity>): List<MessageEntity> {
+        val result = ArrayList<MessageEntity>(messages.size)
+        for (msg in messages) {
+            if (msg.role.equals("ASSISTANT", ignoreCase = true) &&
+                msg.modelName.equals(PRIVACY_GUARD_MODEL, ignoreCase = true)
+            ) {
+                // Drop the secret-screen notice and the preceding user message if it held a secret.
+                val prev = result.lastOrNull()
+                if (prev != null && prev.role.equals("USER", ignoreCase = true) &&
+                    SensitiveDataGuard.containsSensitiveData(prev.content)
+                ) {
+                    result.removeAt(result.lastIndex)
+                }
+                continue
+            }
+            if (SensitiveDataGuard.containsSensitiveData(msg.content)) {
+                continue
+            }
+            val safeSourceNote = if (SensitiveDataGuard.containsSensitiveData(msg.sourceNote)) "" else msg.sourceNote
+            result.add(if (safeSourceNote == msg.sourceNote) msg else msg.copy(sourceNote = safeSourceNote))
+        }
+        return result
+    }
 
     fun exportAsMarkdown(
         conversationTitle: String,
         messages: List<MessageEntity>,
     ): String = buildString {
+        val safeMessages = filterExportableMessages(messages)
         append("# ").append(conversationTitle.ifBlank { "PALM Chat Session" }).append("\n\n")
         append("*Exported on: ").append(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())).append("*\n\n---\n\n")
 
-        for (msg in messages) {
+        for (msg in safeMessages) {
             val roleHeader = if (msg.role.equals("USER", ignoreCase = true)) "### You" else "### ${msg.modelName.ifBlank { "PALM" }}"
             val time = SimpleDateFormat("HH:mm", Locale.US).format(Date(msg.createdAt))
             append(roleHeader).append(" (").append(time).append(")\n\n")
@@ -42,12 +70,13 @@ object ChatTextExporter {
         conversationTitle: String,
         messages: List<MessageEntity>,
     ): String = buildString {
+        val safeMessages = filterExportableMessages(messages)
         append("{\n")
         append("  \"title\": \"").append(escapeJson(conversationTitle)).append("\",\n")
         append("  \"exportedAt\": ").append(System.currentTimeMillis()).append(",\n")
-        append("  \"messageCount\": ").append(messages.size).append(",\n")
+        append("  \"messageCount\": ").append(safeMessages.size).append(",\n")
         append("  \"messages\": [\n")
-        messages.forEachIndexed { index, msg ->
+        safeMessages.forEachIndexed { index, msg ->
             append("    {\n")
             append("      \"id\": \"").append(escapeJson(msg.id)).append("\",\n")
             append("      \"role\": \"").append(escapeJson(msg.role)).append("\",\n")
@@ -57,7 +86,7 @@ object ChatTextExporter {
             append("      \"sourceNote\": \"").append(escapeJson(msg.sourceNote)).append("\",\n")
             append("      \"timestamp\": ").append(msg.createdAt).append("\n")
             append("    }")
-            if (index < messages.lastIndex) append(",")
+            if (index < safeMessages.lastIndex) append(",")
             append("\n")
         }
         append("  ]\n")

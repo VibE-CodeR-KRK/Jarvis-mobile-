@@ -414,6 +414,7 @@ class MemoryRepository(
         const val PREF_ONLINE_TTS_BASE_URL = "online_tts_base_url"
         const val PREF_ONLINE_TTS_MODEL = "online_tts_model"
         const val PREF_ONLINE_TTS_VOICE = "online_tts_voice"
+        const val PREF_WAKE_WORD_CONSENT_ACK = "wake_word_consent_acknowledged"
 
         val STARTER_MEMORY_IDS = setOf("mem-device-policy", "mem-offline-policy")
 

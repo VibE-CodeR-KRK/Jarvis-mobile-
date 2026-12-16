@@ -52,7 +52,7 @@ class WakeWordService : Service() {
                     return START_NOT_STICKY
                 }
                 if (!isOnDeviceSttAvailable(this)) {
-                    _statusNote.value = "On-device speech recognition is not available on this device. Wake-word service stopped."
+                    _statusNote.value = WakeWordListenerController.UNAVAILABLE_MESSAGE
                     stopSelf()
                     return START_NOT_STICKY
                 }

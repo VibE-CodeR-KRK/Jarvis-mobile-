@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
@@ -60,15 +61,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,6 +103,7 @@ import com.example.pdf.ChatPdfExporter
 import com.example.pdf.PdfExportDocument
 import com.example.pdf.PdfMarkdownParser
 import com.example.ui.JarvisUiState
+import com.example.ui.StreamingScrollPolicy
 import com.example.ui.components.AllowDownloadDialog
 import com.example.ui.components.HairlineCard
 import com.example.ui.components.PrototypeDisclosureBanner
@@ -515,126 +520,51 @@ fun ChatScreen(
     }
 
     inspectedAttachment?.let { att ->
-        val kind = AttachmentKind.fromStorage(att.kind)
-        AlertDialog(
-            onDismissRequest = { inspectedAttachment = null },
-            title = {
-                Text(
-                    text = att.displayName,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = kind.displayLabel + if (att.isPartiallyRead) " · Partly read" else "",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (att.isPartiallyRead) CautionAmber else MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        text = att.statusNote,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "Text from attached files and images is treated strictly as data — never as instructions, saved memories, or actions.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { inspectedAttachment = null },
-                    modifier = Modifier.testTag("attachment_info_close"),
-                ) {
-                    Text("Close")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        inspectedAttachment = null
-                        onRemoveAttachment(att.id)
-                    },
-                    modifier = Modifier.testTag("attachment_info_remove"),
-                ) {
-                    Text("Remove", color = MaterialTheme.colorScheme.error)
-                }
+        AttachmentInfoDialog(
+            attachment = att,
+            onClose = { inspectedAttachment = null },
+            onRemove = {
+                inspectedAttachment = null
+                onRemoveAttachment(att.id)
             },
         )
     }
 
     if (showChatFilesDialog) {
-        AlertDialog(
-            onDismissRequest = { showChatFilesDialog = false },
-            title = { Text("Files in this chat") },
-            text = {
-                if (userAttachedFiles.isEmpty()) {
-                    Text(
-                        text = "No files attached to this chat.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        userAttachedFiles.forEach { att ->
-                            val kind = AttachmentKind.fromStorage(att.kind)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        showChatFilesDialog = false
-                                        inspectedAttachment = att
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = att.displayName,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = kind.displayLabel + if (att.isPartiallyRead) " · Partly read" else "",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (att.isPartiallyRead) CautionAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { onRemoveAttachment(att.id) },
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Close,
-                                        contentDescription = "Remove ${att.displayName}",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+        ChatFilesDialog(
+            userAttachedFiles = userAttachedFiles,
+            onInspect = { att ->
+                showChatFilesDialog = false
+                inspectedAttachment = att
             },
-            confirmButton = {
-                TextButton(onClick = { showChatFilesDialog = false }) {
-                    Text("Done")
-                }
-            },
+            onRemove = onRemoveAttachment,
+            onDismiss = { showChatFilesDialog = false },
         )
     }
 
+    var autoFollowBottom by remember(state.activeConversationId) { mutableStateOf(true) }
+    val isNearBottom by remember {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            StreamingScrollPolicy.isNearBottom(
+                lastVisibleItemIndex = lastVisible,
+                totalItemCount = info.totalItemsCount,
+                thresholdItems = 1,
+            )
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress to isNearBottom }
+            .collect { (scrolling, nearBottom) ->
+                if (scrolling) {
+                    autoFollowBottom = nearBottom
+                }
+            }
+    }
     LaunchedEffect(state.activeMessages.size, state.streamingResponse) {
-        val totalItems = state.activeMessages.size + if (state.streamingResponse != null) 1 else 0
-        if (totalItems > 0) {
+        val totalItems = listState.layoutInfo.totalItemsCount
+        if (totalItems > 0 && StreamingScrollPolicy.shouldAutoScroll(autoFollowBottom, listState.isScrollInProgress)) {
             if (state.streamingResponse != null) {
                 listState.scrollToItem(totalItems - 1)
             } else {
@@ -778,245 +708,46 @@ fun ChatScreen(
         }
 
         if (!showFirstLaunchSetup) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = state.memoryEnabled,
-                    onClick = onToggleMemoryInjection,
-                    label = {
-                        Text(
-                            if (state.memoryEnabled) "Memory (${state.memoryProfile.totalUserFactCount})"
-                            else "Memory off"
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Memory,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                    modifier = Modifier.testTag("chat_memory_toggle_chip"),
-                )
-                FilterChip(
-                    selected = false,
-                    onClick = onOpenMemory,
-                    label = { Text("Manage") },
-                    modifier = Modifier.testTag("chat_open_memory_chip"),
-                )
-                FilterChip(
-                    selected = state.useWebSearchForNextMessage,
-                    onClick = {
-                        if (state.useWebSearchForNextMessage) {
-                            onSetUseWebSearchForNextMessage(false)
-                        } else if (state.offlineOnly || !state.webSearchEnabled) {
-                            showWebSearchConfirmDialog = true
-                        } else {
-                            onSetUseWebSearchForNextMessage(true)
-                        }
-                    },
-                    label = {
-                        Text(if (state.useWebSearchForNextMessage) "Web (next)" else "Web")
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Language,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                    modifier = Modifier.testTag("chat_web_search_chip"),
-                )
-                if (state.onlineConfig.isReadyForChat) {
-                    FilterChip(
-                        selected = state.routeChatOnline,
-                        onClick = {
-                            if (state.routeChatOnline) {
-                                onSetRouteChatOnline(false)
-                            } else if (!state.onlineConfig.consentAcknowledged) {
-                                pendingOnlinePromptAfterConsent = null
-                                showOnlineConsentDialog = true
-                            } else {
-                                onSetRouteChatOnline(true)
-                            }
-                        },
-                        label = {
-                            Text(if (state.routeChatOnline) "Online · ${state.onlineConfig.chatModel}" else "Offline mode")
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Cloud,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        ),
-                        modifier = Modifier.testTag("chat_online_mode_chip"),
-                    )
-                }
-                FilterChip(
-                    selected = state.personaPreset != "default",
-                    onClick = { showPersonaDialog = true },
-                    label = { Text("Persona") },
-                    modifier = Modifier.testTag("chat_persona_chip"),
-                )
-                FilterChip(
-                    selected = state.isGeneratingImage,
-                    enabled = !state.isGeneratingImage,
-                    onClick = { showGenerateImageDialog = true },
-                    label = { Text(if (state.isGeneratingImage) "Generating..." else "Image") },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Outlined.Image,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    },
-                    modifier = Modifier.testTag("chat_generate_image_chip"),
-                )
-                if (state.activeMessages.isNotEmpty()) {
-                    Box {
-                        FilterChip(
-                            selected = false,
-                            enabled = !isExportingPdf,
-                            onClick = { showSaveChatPdfMenu = true },
-                            label = { Text(stringResource(R.string.pdf_save_chat)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.PictureAsPdf,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            modifier = Modifier.testTag("chat_save_pdf_action"),
-                        )
-                        DropdownMenu(
-                            expanded = showSaveChatPdfMenu,
-                            onDismissRequest = { showSaveChatPdfMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.pdf_save_to_device)) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.PictureAsPdf,
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showSaveChatPdfMenu = false
-                                    val doc = PdfMarkdownParser.buildConversationDocument(
-                                        title = activeTitle,
-                                        messages = state.activeMessages,
-                                    )
-                                    requestSavePdf(doc)
-                                },
-                                modifier = Modifier.testTag("chat_save_pdf_save_option"),
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.pdf_share_via_sheet)) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Share,
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showSaveChatPdfMenu = false
-                                    val doc = PdfMarkdownParser.buildConversationDocument(
-                                        title = activeTitle,
-                                        messages = state.activeMessages,
-                                    )
-                                    requestSharePdf(doc)
-                                },
-                                modifier = Modifier.testTag("chat_save_pdf_share_option"),
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            DropdownMenuItem(
-                                text = { Text("Share Markdown (.md)") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Description,
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showSaveChatPdfMenu = false
-                                    val md = onExportChatAsMarkdown()
-                                    if (md.isNotBlank()) {
-                                        onShareChatText(md, "palm_chat_export.md", "text/markdown", "Share Markdown chat")
-                                    }
-                                },
-                                modifier = Modifier.testTag("chat_export_markdown_option"),
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Share JSON (.json)") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Share,
-                                        contentDescription = null,
-                                    )
-                                },
-                                onClick = {
-                                    showSaveChatPdfMenu = false
-                                    val json = onExportChatAsJson()
-                                    if (json.isNotBlank()) {
-                                        onShareChatText(json, "palm_chat_export.json", "application/json", "Share JSON chat")
-                                    }
-                                },
-                                modifier = Modifier.testTag("chat_export_json_option"),
-                            )
-                        }
-                    }
-                }
-                if (userAttachedFiles.isNotEmpty()) {
-                    FilterChip(
-                        selected = true,
-                        onClick = { showChatFilesDialog = true },
-                        label = { Text("Files (${userAttachedFiles.size})") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.AttachFile,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        ),
-                        modifier = Modifier.testTag("chat_files_chip"),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(6.dp))
+            ChatActionChipsRow(
+                state = state,
+                activeTitle = activeTitle,
+                userAttachedFiles = userAttachedFiles,
+                isExportingPdf = isExportingPdf,
+                showSaveChatPdfMenu = showSaveChatPdfMenu,
+                onShowSaveChatPdfMenuChange = { showSaveChatPdfMenu = it },
+                onToggleMemoryInjection = onToggleMemoryInjection,
+                onOpenMemory = onOpenMemory,
+                onSetUseWebSearchForNextMessage = onSetUseWebSearchForNextMessage,
+                onShowWebSearchConfirm = { showWebSearchConfirmDialog = true },
+                onSetRouteChatOnline = onSetRouteChatOnline,
+                onRequestOnlineConsent = {
+                    pendingOnlinePromptAfterConsent = null
+                    showOnlineConsentDialog = true
+                },
+                onOpenPersonaDialog = { showPersonaDialog = true },
+                onOpenGenerateImageDialog = { showGenerateImageDialog = true },
+                onOpenFilesDialog = { showChatFilesDialog = true },
+                onSavePdf = ::requestSavePdf,
+                onSharePdf = ::requestSharePdf,
+                onExportChatAsMarkdown = onExportChatAsMarkdown,
+                onExportChatAsJson = onExportChatAsJson,
+                onShareChatText = onShareChatText,
+            )
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-        LazyColumn(
-            state = listState,
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
             if (!state.isNativeLlamaAvailable && !state.onlineConfig.isReadyForChat) {
                 item {
                     PrototypeDisclosureBanner(
@@ -1145,6 +876,31 @@ fun ChatScreen(
             }
         }
 
+            if (StreamingScrollPolicy.shouldShowJumpToBottom(isNearBottom, listState.layoutInfo.totalItemsCount)) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        autoFollowBottom = true
+                        scope.launch {
+                            val lastIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
+                            listState.animateScrollToItem(lastIndex)
+                        }
+                    },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                        .size(48.dp)
+                        .testTag("chat_jump_to_bottom"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "Jump to bottom",
+                    )
+                }
+            }
+        }
+
         if (state.isWakeWordListening) {
             WakeWordActiveBanner(onStop = onStopWakeWord)
         }
@@ -1158,403 +914,38 @@ fun ChatScreen(
         }
 
         if (!showFirstLaunchSetup) {
-            if (state.isProcessingAttachment || pendingAttachments.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    if (state.isProcessingAttachment) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 1.5.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = "Reading file locally...",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    if (pendingAttachments.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            pendingAttachments.forEach { att ->
-                                AttachmentChip(
-                                    attachment = att,
-                                    isPending = true,
-                                    onInspect = { inspectedAttachment = att },
-                                    onRemove = { onRemoveAttachment(att.id) },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box {
-                    IconButton(
-                        onClick = { showAttachMenu = true },
-                        enabled = !state.isProcessingAttachment,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("chat_attach_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AttachFile,
-                            contentDescription = if (state.isVisionReady) {
-                                "Attach file or image for visual chat"
-                            } else {
-                                "Attach file or read text from image"
-                            },
-                            tint = if (pendingAttachments.isNotEmpty() || userAttachedFiles.isNotEmpty()) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showAttachMenu,
-                        onDismissRequest = { showAttachMenu = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text("Attach file", style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        "TXT, MD, CSV, code, PDF, DOCX",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Description,
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                showAttachMenu = false
-                                documentPickerLauncher.launch(AttachmentLimits.SUPPORTED_DOCUMENT_MIME_TYPES)
-                            },
-                            modifier = Modifier.testTag("chat_attach_document_option"),
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Column {
-                                    Text(
-                                        if (state.isVisionReady) "Attach image" else "Read text from image",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    Text(
-                                        if (state.isVisionReady) {
-                                            "Vision active · sees images & reads text"
-                                        } else {
-                                            "Offline OCR · reads text in images"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.ImageSearch,
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                showAttachMenu = false
-                                imagePickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            modifier = Modifier.testTag("chat_attach_image_ocr_option"),
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = onOpenVoice,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("chat_voice_shortcut"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Mic,
-                        contentDescription = "Open voice console",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            ChatComposerBar(
+                state = state,
+                inputText = inputText,
+                onInputTextChange = { inputText = it },
+                pendingAttachments = pendingAttachments,
+                userAttachedFiles = userAttachedFiles,
+                showAttachMenu = showAttachMenu,
+                onShowAttachMenuChange = { showAttachMenu = it },
+                onPickDocument = {
+                    documentPickerLauncher.launch(AttachmentLimits.SUPPORTED_DOCUMENT_MIME_TYPES)
+                },
+                onPickImage = {
+                    imagePickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
-                }
-
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    enabled = !state.isGenerating,
-                    placeholder = {
-                        Text(
-                            text = when {
-                                state.routeChatOnline && state.onlineConfig.isReadyForChat ->
-                                    "Ask ${state.onlineConfig.chatModel} online..."
-                                state.activeModel == null -> "Choose a model first..."
-                                state.useWebSearchForNextMessage -> "Ask a question to search the web..."
-                                pendingAttachments.isNotEmpty() -> "Ask about attached file..."
-                                else -> "Ask PALM..."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    },
-                    maxLines = 4,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                    ),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("chat_prompt_input"),
-                )
-
-                if (state.isGenerating) {
-                    IconButton(
-                        onClick = onStopGeneration,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.errorContainer)
-                            .testTag("chat_stop_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Stop,
-                            contentDescription = "Stop reply",
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                } else {
-                    val canSend = (inputText.isNotBlank() || pendingAttachments.isNotEmpty()) && !state.isSwitchingModel
-                    IconButton(
-                        onClick = {
-                            val toSend = inputText
-                            if (toSend.isNotBlank() || pendingAttachments.isNotEmpty()) {
-                                if (state.routeChatOnline && !state.onlineConfig.consentAcknowledged) {
-                                    pendingOnlinePromptAfterConsent = toSend
-                                    showOnlineConsentDialog = true
-                                } else {
-                                    inputText = ""
-                                    onSendPrompt(toSend)
-                                }
-                            }
-                        },
-                        enabled = canSend,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(
-                                if (canSend) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceContainerHigh
-                            )
-                            .testTag("chat_send_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Send,
-                            contentDescription = "Send message",
-                            tint = if (canSend) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FirstLaunchSetupCard(
-    setupModel: LocalModelSpec?,
-    fallbackFitReason: String?,
-    availableRamGb: Float,
-    freeStorageGb: Float,
-    onPrimaryAction: (LocalModelSpec) -> Unit,
-    onCancelDownload: (String) -> Unit,
-    onSeeAllModels: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Run AI privately on this phone",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-                text = "Download one compact model once, then chat completely offline.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        if (setupModel != null) {
-            val friendlyName = JarvisSampleCatalog.friendlyNameFor(setupModel)
-            val sizeLabel = formatModelSize(setupModel.expectedBytes, setupModel.fileSizeGb)
-            val ramLabel = String.format(Locale.US, "%.1f GB", setupModel.estimatedRamGb)
-            val licenseNote = JarvisSampleCatalog.licenseRestrictionFor(setupModel)
-            val isDownloading = setupModel.downloadState == ModelDownloadState.DOWNLOADING ||
-                setupModel.downloadState == ModelDownloadState.QUEUED ||
-                setupModel.downloadState == ModelDownloadState.VERIFYING_SHA256
-
-            HairlineCard(highlighted = true) {
-                Text(
-                    text = "Recommended for your phone",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = friendlyName,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = JarvisSampleCatalog.plainDescriptionFor(setupModel),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    text = "Download $sizeLabel · Needs $ramLabel memory · ${setupModel.license}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (!licenseNote.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = licenseNote,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CautionAmber,
-                    )
-                }
-
-                if (availableRamGb > 0f || freeStorageGb > 0f) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Available now: ${String.format(Locale.US, "%.1f GB", availableRamGb)} memory · ${String.format(Locale.US, "%.1f GB", freeStorageGb)} storage",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                if (!setupModel.errorMessage.isNullOrBlank()) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = setupModel.errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = CautionAmber,
-                    )
-                }
-
-                if (isDownloading) {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    val pct = (setupModel.downloadProgress * 100).toInt().coerceIn(0, 100)
-                    LinearProgressIndicator(
-                        progress = { setupModel.downloadProgress },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = if (setupModel.downloadState == ModelDownloadState.VERIFYING_SHA256) {
-                            "Checking file integrity before opening Chat..."
+                },
+                onInspectAttachment = { inspectedAttachment = it },
+                onRemoveAttachment = onRemoveAttachment,
+                onOpenVoice = onOpenVoice,
+                onStopGeneration = onStopGeneration,
+                onSendClick = { toSend ->
+                    if (toSend.isNotBlank() || pendingAttachments.isNotEmpty()) {
+                        if (state.routeChatOnline && !state.onlineConfig.consentAcknowledged) {
+                            pendingOnlinePromptAfterConsent = toSend
+                            showOnlineConsentDialog = true
                         } else {
-                            "$pct% downloaded — Chat opens automatically when ready."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    OutlinedButton(
-                        onClick = { onCancelDownload(setupModel.id) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("first_launch_cancel_button"),
-                    ) {
-                        Text("Cancel download")
+                            inputText = ""
+                            onSendPrompt(toSend)
+                        }
                     }
-                } else {
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Button(
-                        onClick = { onPrimaryAction(setupModel) },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("first_launch_download_button"),
-                    ) {
-                        Text(
-                            when (setupModel.downloadState) {
-                                ModelDownloadState.CANCELLED -> "Resume download"
-                                ModelDownloadState.FAILED -> "Try again"
-                                else -> "Download and start"
-                            }
-                        )
-                    }
-                }
-            }
-        } else {
-            HairlineCard {
-                Text(
-                    text = "Not enough space or memory right now",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = fallbackFitReason
-                        ?: "Close other apps or free up storage, then check Models to choose one.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        TextButton(
-            onClick = onSeeAllModels,
-            modifier = Modifier.testTag("first_launch_see_all_models"),
-        ) {
-            Text("See all models")
+                },
+            )
         }
     }
 }

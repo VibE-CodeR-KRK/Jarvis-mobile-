@@ -40,6 +40,15 @@ sealed interface PiperSpeakResult {
     data class FallbackToSystemTts(val reason: String) : PiperSpeakResult
 }
 
+object PiperVoiceStatusLabels {
+    const val RUNTIME_NOT_BUNDLED_LABEL =
+        "Optional downloads keep the base APK small. The sherpa-onnx AAR (Apache-2.0) is not bundled in this build, so Android TTS stays active as the fallback."
+    const val RUNTIME_BUNDLED_LABEL =
+        "sherpa-onnx runtime detected (Apache-2.0). Voices load only while speaking and are released immediately afterwards."
+    const val RUNTIME_NOT_BUNDLED_FALLBACK_REASON =
+        "Optional sherpa-onnx runtime AAR is not bundled in this APK — using Android TTS."
+}
+
 /**
  * Reflectively binds to the official `com.k2fsa.sherpa.onnx.OfflineTts` AAR (Apache-2.0)
  * when added to `app/libs/` or built via GitHub Actions. Falls back cleanly to Android's
@@ -60,7 +69,7 @@ class ReflectiveSherpaOnnxTtsEngine : PiperTtsEngine {
     ): PiperSpeakResult = withContext(Dispatchers.IO) {
         if (!isRuntimeBundled()) {
             return@withContext PiperSpeakResult.FallbackToSystemTts(
-                "Optional sherpa-onnx runtime AAR is not bundled in this APK — using Android TTS."
+                PiperVoiceStatusLabels.RUNTIME_NOT_BUNDLED_FALLBACK_REASON
             )
         }
         val modelFile = File(voiceDir, spec.modelFileName)

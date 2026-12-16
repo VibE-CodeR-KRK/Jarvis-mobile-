@@ -74,29 +74,11 @@ fun ModelPickerDialog(
     onDismiss: () -> Unit,
 ) {
     val localEntries = remember(installedLocalModels, activeLocalModelId, routeChatOnline) {
-        installedLocalModels.map { spec ->
-            val speed = when {
-                spec.estimatedRamGb <= 1.8f -> "Fast"
-                spec.estimatedRamGb <= 3.0f -> "Medium"
-                else -> "Slower"
-            }
-            val goodFor = when {
-                spec.estimatedRamGb <= 1.8f -> "Quick Q&A & summaries"
-                spec.estimatedRamGb <= 3.0f -> "General chat & reasoning"
-                else -> "Deeper offline reasoning"
-            }
-            ModelPickerEntry(
-                id = spec.id,
-                displayName = JarvisSampleCatalog.friendlyNameFor(spec),
-                providerId = "local",
-                providerName = "Local (Offline)",
-                isOffline = true,
-                needsKey = false,
-                speedTag = "$speed · ${String.format(Locale.US, "%.1f GB", spec.estimatedRamGb)} RAM",
-                goodForTag = goodFor,
-                isLoadedOrActive = !routeChatOnline && spec.id == activeLocalModelId,
-            )
-        }
+        com.example.online.ModelPickerBuilder.buildLocalEntries(
+            installedLocalModels = installedLocalModels,
+            activeLocalModelId = activeLocalModelId,
+            routeChatOnline = routeChatOnline,
+        )
     }
 
     AlertDialog(
@@ -214,33 +196,12 @@ fun ModelPickerDialog(
                         }
                     }
 
-                    val onlineEntries = provider.chatModels.map { modelName ->
-                        val lower = modelName.lowercase(Locale.US)
-                        val speed = when {
-                            "mini" in lower || "instant" in lower || "flash" in lower || "8b" in lower || "7b" in lower -> "Fast"
-                            "70b" in lower || "o3" in lower -> "Thoughtful"
-                            else -> "Balanced"
-                        }
-                        val goodFor = when {
-                            "o3" in lower || "70b" in lower -> "Complex reasoning & code"
-                            "mini" in lower || "flash" in lower || "instant" in lower -> "Everyday fast chat"
-                            else -> "General assistant tasks"
-                        }
-                        ModelPickerEntry(
-                            id = "${provider.id}::$modelName",
-                            displayName = modelName,
-                            providerId = provider.id,
-                            providerName = provider.name,
-                            isOffline = false,
-                            needsKey = true,
-                            speedTag = speed,
-                            goodForTag = goodFor,
-                            isLoadedOrActive = routeChatOnline &&
-                                provider.id == activeProviderId &&
-                                modelName == activeOnlineModel,
-                            supportsWebSearch = provider.supportsWebSearch,
-                        )
-                    }
+                    val onlineEntries = com.example.online.ModelPickerBuilder.buildOnlineEntries(
+                        provider = provider,
+                        activeProviderId = activeProviderId,
+                        activeOnlineModel = activeOnlineModel,
+                        routeChatOnline = routeChatOnline,
+                    )
 
                     items(onlineEntries, key = { it.id }) { entry ->
                         ModelPickerRow(
@@ -320,10 +281,8 @@ private fun ModelPickerRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val modeLabel = if (entry.isOffline) "Offline · No key" else if (hasSavedKey) "Online · Key ready" else "Online · Add key"
-            val searchTag = if (!entry.isOffline && entry.supportsWebSearch) " · Search" else ""
             Text(
-                text = "${entry.speedTag} · $modeLabel$searchTag",
+                text = com.example.online.ModelPickerBuilder.formatEntryStatusLine(entry, hasSavedKey),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

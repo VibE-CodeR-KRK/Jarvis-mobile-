@@ -75,9 +75,9 @@ object OnlineChatCoordinator {
     ): Boolean {
         if (isSummaryRequest) return false
         if (!providerSupportsWebSearch) return false
+        if (WebSearchTriggers.isPersonalOrChatMeta(prompt)) return false
         if (useWebSearchForNextMessage) return true
-        if (webSearchEnabled) return true
-        if (!offlineOnly && WebSearchTriggers.needsCurrentInfo(prompt)) return true
+        if ((webSearchEnabled || !offlineOnly) && WebSearchTriggers.needsCurrentInfo(prompt)) return true
         return false
     }
 

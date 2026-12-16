@@ -100,3 +100,33 @@
 - [ ] **Steps:** On Voice screen, toggle `Wake-Word Detection` ON and confirm the consent dialog.
 - [ ] **Expected Result:** On devices without on-device STT (e.g., Mi 10T / MIUI without offline speech pack), the service refuses to run and stops immediately with a clear status note. On devices with Android 12+ on-device STT and `RECORD_AUDIO` granted, a persistent notification (`PALM Wake-Word Active`) appears with a `Stop` button; tapping `Stop` terminates the service and switches the UI toggle off.
 - [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
+
+---
+
+## Part 4 — Runtime Labels, Structure, Tests & Release Readiness
+
+### 18. Piper Voice Not-Bundled Status Label (Verification Item 15)
+- [ ] **Steps:** Open Voice screen and inspect the `Offline Voices (Piper / sherpa-onnx)` card.
+- [ ] **Expected Result:** Shows that the `sherpa-onnx` AAR is not bundled in this build and Android TTS stays active as fallback. `ReflectiveSherpaOnnxTtsEngine().isRuntimeBundled()` returns `false`.
+- [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
+
+### 19. Modularized ViewModel & Chat Screen Regression (Verification Item 16)
+- [ ] **Steps:** Open Chat, switch models, attach a file, stream a reply, open Persona/Image/Export menus, and switch tabs.
+- [ ] **Expected Result:** Zero behaviour change after extracting `JarvisUiState.kt`, `OnlineChatCoordinator.kt`, `StreamingScrollPolicy.kt`, `ModelPickerBuilder.kt`, `ChatSpacing.kt`, `FirstLaunchSetupCard.kt`, `ChatComposerBar.kt`, `ChatActionChipsRow.kt`, `ChatAttachmentDialogs.kt`, `ChatComponents.kt`, `ChatDialogs.kt`, and `ChatMessageRow.kt`.
+- [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
+
+### 20. Unit Test Coverage Check (Verification Item 17)
+- [ ] **Steps:** Run `./gradlew testDebugUnitTest --no-daemon`.
+- [ ] **Expected Result:** All pure-JVM unit tests pass covering attachments (1), secret screen (2), streaming/composer policy (3), web search (4), speech speed (5), grouped model picker (6), multi-provider Keystore masking (7), HTTP 401/402/429/offline fallback (8), per-provider search flag (9), image key isolation/save/share plans (10), chat export PDF/MD/JSON (12), personas (13), wake word (14), Piper status label (15), and local chat regression (19).
+- [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
+
+### 21. Clutter Removal (Verification Item 20)
+- [ ] **Steps:** Check `public/assets/aistudio/` in the repository.
+- [ ] **Expected Result:** The 8 unreferenced screenshots, 2 `.txt` files, and 1 `.md` file have been removed with no broken references.
+- [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
+
+### 22. Release Documentation & README Accuracy (Verification Item 21)
+- [ ] **Steps:** Inspect `README.md` and root community files (`LICENSE`, `THIRD_PARTY_LICENSES.md`, `CONTRIBUTING.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/`, PR template).
+- [ ] **Expected Result:** `README.md` no longer claims Online Search is "Not implemented yet"; community/license files are tracked separately before public release.
+- [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
+

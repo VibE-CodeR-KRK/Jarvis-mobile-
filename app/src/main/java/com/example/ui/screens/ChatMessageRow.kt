@@ -80,11 +80,11 @@ internal fun MessageItemRow(
             Column(
                 modifier = Modifier
                     .widthIn(max = 310.dp)
-                    .clip(MaterialTheme.shapes.medium)
+                    .clip(RoundedCornerShape(ChatSpacing.BubbleCornerRadius))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(ChatSpacing.BubbleCornerRadius))
+                    .padding(horizontal = ChatSpacing.BubblePaddingHorizontal, vertical = ChatSpacing.BubblePaddingVertical),
+                verticalArrangement = Arrangement.spacedBy(ChatSpacing.ComposerGap),
             ) {
                 if (message.sourceNote.isNotBlank()) {
                     Row(
@@ -122,10 +122,15 @@ internal fun MessageItemRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(MaterialTheme.shapes.medium)
+                .clip(RoundedCornerShape(ChatSpacing.BubbleCornerRadius))
                 .background(MaterialTheme.colorScheme.surfaceContainer)
-                .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
-                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(ChatSpacing.BubbleCornerRadius))
+                .padding(
+                    start = ChatSpacing.BubblePaddingHorizontal,
+                    end = ChatSpacing.BubblePaddingHorizontal,
+                    top = ChatSpacing.BubblePaddingVertical,
+                    bottom = ChatSpacing.ComposerGap,
+                ),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

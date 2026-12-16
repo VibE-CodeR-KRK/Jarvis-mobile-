@@ -92,6 +92,7 @@ fun VoiceScreen(
     onDownloadPiperVoice: (voiceId: String, expectedSha256: String, allowThisDownloadOffline: Boolean) -> Unit = { _, _, _ -> },
     onDeletePiperVoice: (String) -> Unit = {},
     onSetWakeWordEnabled: (Boolean) -> Unit = {},
+    onAcknowledgeWakeWordConsent: () -> Unit = {},
     onSetSpeechSpeedPercent: (Int) -> Unit = {},
     onSaveOnlineTtsConfig: (enabled: Boolean, baseUrl: String, model: String, voice: String, apiKey: String?) -> Unit = { _, _, _, _, _ -> },
     onDeleteOnlineTtsKey: () -> Unit = {},
@@ -120,6 +121,23 @@ fun VoiceScreen(
         }
     }
 
+    fun proceedWithWakeWordEnable() {
+        if (!state.isOnDeviceSttAvailable) {
+            onSetWakeWordEnabled(true)
+            return
+        }
+        val hasMic = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) {
+            onSetWakeWordEnabled(true)
+        } else {
+            pendingWakeWordAfterMicPermission = true
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     if (showWakeWordConsentDialog) {
         AlertDialog(
             onDismissRequest = { showWakeWordConsentDialog = false },
@@ -127,7 +145,7 @@ fun VoiceScreen(
             title = { Text("Enable Wake-Word Detection?") },
             text = {
                 Text(
-                    text = "When enabled, PALM listens locally for 'Hey PALM' or 'PALM'. A persistent notification with a 'Stop' action is always kept visible while listening. Microphone audio is processed entirely on-device and is never sent online. To activate, grant Microphone permission via the standard system dialog.",
+                    text = "When enabled, the microphone listens on this device for the wake phrase ('Hey PALM'). No audio leaves this device. A persistent notification with a 'Stop' button is shown while it runs. To activate, grant Microphone permission through the normal system dialog.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             },
@@ -135,24 +153,12 @@ fun VoiceScreen(
                 TextButton(
                     onClick = {
                         showWakeWordConsentDialog = false
-                        if (!state.isOnDeviceSttAvailable) {
-                            onWakeWordClick()
-                        } else {
-                            val hasMic = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.RECORD_AUDIO,
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (hasMic) {
-                                onSetWakeWordEnabled(true)
-                            } else {
-                                pendingWakeWordAfterMicPermission = true
-                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        }
+                        onAcknowledgeWakeWordConsent()
+                        proceedWithWakeWordEnable()
                     },
                     modifier = Modifier.testTag("voice_wakeword_consent_confirm"),
                 ) {
-                    Text("I Consent & Turn On")
+                    Text("Accept & Continue")
                 }
             },
             dismissButton = {
@@ -482,9 +488,9 @@ fun VoiceScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = if (state.isSherpaRuntimeBundled) {
-                            "sherpa-onnx runtime detected (Apache-2.0). Voices load only while speaking and are released immediately afterwards."
+                            com.example.voice.PiperVoiceStatusLabels.RUNTIME_BUNDLED_LABEL
                         } else {
-                            "Optional downloads keep the base APK small. The sherpa-onnx AAR (Apache-2.0) is not bundled in this build, so Android TTS stays active as the fallback."
+                            com.example.voice.PiperVoiceStatusLabels.RUNTIME_NOT_BUNDLED_LABEL
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -792,7 +798,11 @@ fun VoiceScreen(
                             checked = state.wakeWordEnabled,
                             onCheckedChange = { checked ->
                                 if (checked) {
-                                    showWakeWordConsentDialog = true
+                                    if (!state.wakeWordConsentAcknowledged) {
+                                        showWakeWordConsentDialog = true
+                                    } else {
+                                        proceedWithWakeWordEnable()
+                                    }
                                 } else {
                                     onSetWakeWordEnabled(false)
                                 }

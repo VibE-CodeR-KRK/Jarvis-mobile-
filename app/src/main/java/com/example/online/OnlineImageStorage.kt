@@ -115,22 +115,26 @@ object OnlineImageStorage {
             }
         }
 
-        val safeName = displayName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "palm-image.png" }
-        val tempFile = File(exportsDir, safeName)
+        val plan = ImageGenerationPolicy.buildShareIntentPlan(
+            packageName = context.packageName,
+            displayName = displayName,
+            mimeType = mimeType,
+            chooserTitle = chooserTitle,
+        )
+        val tempFile = File(exportsDir, plan.safeFileName)
         if (!tempFile.canonicalPath.startsWith(exportsDir.canonicalPath + File.separator)) {
             throw SecurityException("Blocked invalid temporary share path.")
         }
         sourceFile.copyTo(tempFile, overwrite = true)
 
-        val authority = "${context.packageName}.fileprovider"
-        val uri = FileProvider.getUriForFile(context, authority, tempFile)
+        val uri = FileProvider.getUriForFile(context, plan.authority, tempFile)
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType.ifBlank { "image/png" }
+            type = plan.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (plan.grantReadPermission) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(sendIntent, chooserTitle).apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val chooser = Intent.createChooser(sendIntent, plan.chooserTitle).apply {
+            if (plan.grantReadPermission) addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(chooser)
     }
@@ -148,12 +152,16 @@ object OnlineImageStorage {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return false
         }
+        val plan = ImageGenerationPolicy.buildGallerySavePlan(
+            displayName = displayName,
+            mimeType = mimeType,
+        )
         val resolver = context.contentResolver
         val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-            put(MediaStore.Images.Media.MIME_TYPE, mimeType.ifBlank { "image/png" })
-            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/PALM")
-            put(MediaStore.Images.Media.IS_PENDING, 1)
+            put(MediaStore.Images.Media.DISPLAY_NAME, plan.displayName)
+            put(MediaStore.Images.Media.MIME_TYPE, plan.mimeType)
+            put(MediaStore.Images.Media.RELATIVE_PATH, plan.relativePath)
+            put(MediaStore.Images.Media.IS_PENDING, plan.isPending)
         }
         val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
             ?: throw IOException("Could not create gallery entry.")

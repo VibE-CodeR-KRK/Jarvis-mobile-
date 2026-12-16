@@ -120,6 +120,15 @@ class OnlineFlowIntegrationTest {
         )
         assertFalse(
             OnlineChatCoordinator.shouldSearchWebOnline(
+                prompt = "what's my name",
+                webSearchEnabled = true,
+                useWebSearchForNextMessage = false,
+                offlineOnly = false,
+                isSummaryRequest = false,
+            )
+        )
+        assertFalse(
+            OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = "Summarize this latest report",
                 webSearchEnabled = true,
                 useWebSearchForNextMessage = true,

@@ -60,112 +60,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-data class JarvisUiState(
-    val models: List<LocalModelSpec> = emptyList(),
-    val selectedBackendFilter: RuntimeBackend? = null,
-    val isNativeLlamaAvailable: Boolean = false,
-    val ramBudget: RamBudget = RamBudget(0, 0, 0, false, 0, 0, 3800),
-    val runtimeNotice: String? = null,
-    val conversations: List<ConversationEntity> = emptyList(),
-    val activeConversationId: String? = null,
-    val activeMessages: List<MessageEntity> = emptyList(),
-    val activeAttachments: List<AttachmentEntity> = emptyList(),
-    val pendingAttachmentIds: Set<String> = emptySet(),
-    val isProcessingAttachment: Boolean = false,
-    val isVisionReady: Boolean = false,
-    val visionMmprojName: String? = null,
-    val visionMmprojPath: String? = null,
-    val streamingResponse: String? = null,
-    val streamingTps: Float = 0f,
-    val isGenerating: Boolean = false,
-    val isSwitchingModel: Boolean = false,
-    val switchingToModelName: String? = null,
-    val injectMemoryContext: Boolean = true,
-    val memoryEnabled: Boolean = true,
-    val attachScreenContext: Boolean = false,
-    val memoryFacts: List<MemoryFactEntity> = emptyList(),
-    val allMemoryFacts: List<MemoryFactEntity> = emptyList(),
-    val memoryProfile: MemoryProfileSummary = MemoryProfileSummary(),
-    val memorySearchQuery: String = "",
-    val memoryCategoryFilter: String = "ALL",
-    val agentLogs: List<AgentActionLog> = emptyList(),
-    val screenCapture: ScreenCaptureContext = JarvisSampleCatalog.initialEmptyScreenCapture(),
-    val isScreenSessionActive: Boolean = false,
-    val areNotificationsEnabled: Boolean = true,
-    val permissions: List<PermissionModule> = emptyList(),
-    val voiceState: VoiceAssistantState = VoiceAssistantState(),
-    val isOnDeviceSttAvailable: Boolean = false,
-    val hardwareProfile: HardwareProfile,
-    val metricsTimeline: List<InferenceMetricsSnapshot> = emptyList(),
-    val offlineOnly: Boolean = true,
-    val webSearchEnabled: Boolean = false,
-    val useWebSearchForNextMessage: Boolean = false,
-    val isSearchingWeb: Boolean = false,
-    val autoUnloadMinutes: Int = 10,
-    val contextWindow: Int = 4096,
-    val maxModelRamMb: Int = 3800,
-    val requireAgentConfirmation: Boolean = true,
-    val darkTheme: Boolean = true,
-    val kvQuant: String = "Q8_0",
-    val onlineConfig: com.example.online.OnlineApiConfig = com.example.online.OnlineApiConfig(),
-    val routeChatOnline: Boolean = false,
-    val isTestingOnlineConnection: Boolean = false,
-    val onlineTestStatus: String? = null,
-    val isGeneratingImage: Boolean = false,
-    val piperVoices: List<com.example.voice.PiperVoiceSpec> = emptyList(),
-    val selectedTtsVoiceId: String = com.example.voice.PiperVoiceCatalog.VOICE_ID_SYSTEM_TTS,
-    val isSherpaRuntimeBundled: Boolean = false,
-    val providers: List<com.example.online.AiProviderConfig> = emptyList(),
-    val activeProviderId: String = "provider_openai",
-    val imageProviderConfig: com.example.online.ImageProviderConfig = com.example.online.ImageProviderConfig(),
-    val personaPreset: String = "default",
-    val customSystemInstructions: String = "",
-    val wakeWordEnabled: Boolean = false,
-    val isWakeWordListening: Boolean = false,
-    val wakeWordStatusNote: String = "Off. Requires explicit consent and on-device speech recognition.",
-    val speechSpeedPercent: Int = 100,
-    val onlineTtsConfig: com.example.online.OnlineTtsConfig = com.example.online.OnlineTtsConfig(),
-    val pendingFallbackOffer: PendingFallbackOffer? = null,
-) {
-    val activeModel: LocalModelSpec? get() = models.firstOrNull { it.isLoaded }
-    val pendingConfirmationCount: Int get() = agentLogs.count { it.status == AgentStepStatus.AWAITING_CONFIRMATION }
-}
-
-private data class StreamingSlice(
-    val streamingResponse: String? = null,
-    val streamingTps: Float = 0f,
-)
-
-data class MemorySavedNotice(
-    val message: String,
-    val undoTokens: List<MemorySaveUndoToken>,
-)
-
-private data class ChatAndFilterSlice(
-    val selectedBackendFilter: RuntimeBackend? = null,
-    val runtimeNotice: String? = null,
-    val activeConversationId: String? = null,
-    val attachScreenContext: Boolean = false,
-    val memorySearchQuery: String = "",
-    val memoryCategoryFilter: String = "ALL",
-    val metricsTimeline: List<InferenceMetricsSnapshot> = emptyList(),
-    val isSwitchingModel: Boolean = false,
-    val switchingToModelName: String? = null,
-    val isProcessingAttachment: Boolean = false,
-    val pendingAttachmentIds: Set<String> = emptySet(),
-    val useWebSearchForNextMessage: Boolean = false,
-    val isSearchingWeb: Boolean = false,
-    val routeChatOnline: Boolean = false,
-    val isTestingOnlineConnection: Boolean = false,
-    val onlineTestStatus: String? = null,
-    val isGeneratingImage: Boolean = false,
-    val isOnlineGenerating: Boolean = false,
-    val activeProviderIdOverride: String? = null,
-    val wakeWordEnabled: Boolean = false,
-    val wakeWordStatusNote: String = "Off. Requires explicit consent and on-device speech recognition.",
-    val pendingFallbackOffer: PendingFallbackOffer? = null,
-)
-
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class JarvisViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -347,7 +241,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 ?: com.example.online.OnlineApiLimits.DEFAULT_BASE_URL,
             model = prefs[MemoryRepository.PREF_IMAGE_GEN_MODEL]?.takeIf { it.isNotBlank() }
                 ?: com.example.online.OnlineApiLimits.DEFAULT_IMAGE_MODEL,
-            hasApiKey = apiKeyVault.hasApiKey(com.example.online.ApiKeyVault.IMAGE_SLOT) || hasOnlineApiKey,
+            hasApiKey = apiKeyVault.hasApiKey(com.example.online.ApiKeyVault.IMAGE_SLOT),
         )
 
         val onlineTtsConfig = com.example.online.OnlineTtsConfig(
@@ -458,6 +352,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             wakeWordEnabled = slice.wakeWordEnabled || com.example.voice.WakeWordService.isRunning.value,
             isWakeWordListening = wakeWordController.state.value.isActivelyListening || com.example.voice.WakeWordService.isRunning.value,
             wakeWordStatusNote = slice.wakeWordStatusNote,
+            wakeWordConsentAcknowledged = slice.wakeWordConsentAckOverride ||
+                (prefs[MemoryRepository.PREF_WAKE_WORD_CONSENT_ACK]?.toBooleanStrictOrNull() ?: false),
             speechSpeedPercent = speechSpeedPercent,
             onlineTtsConfig = onlineTtsConfig,
             pendingFallbackOffer = slice.pendingFallbackOffer,
@@ -627,7 +523,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             else -> ""
         }
-        if (prompt.isEmpty() || state.isGenerating || state.isSwitchingModel) return
+        if (prompt.isEmpty() || StreamingScrollPolicy.isComposerLocked(state.isGenerating, state.streamingResponse, state.isSwitchingModel)) return
 
         val activeModel = state.activeModel
         val routeOnlineNow = uiSlice.value.routeChatOnline && state.onlineConfig.isReadyForChat
@@ -721,7 +617,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             if (extraction.blockedExplicitSecret) {
                 uiSlice.update {
                     it.copy(
-                        runtimeNotice = "Not saved to memory: PALM never stores passwords, API keys, card numbers, or ID numbers."
+                        runtimeNotice = if (routeOnlineNow) {
+                            "Blocked online send: message contains sensitive data. Switch to offline mode to handle it privately."
+                        } else {
+                            "Not saved to memory: PALM never stores passwords, API keys, card numbers, or ID numbers."
+                        }
                     )
                 }
             }
@@ -2152,13 +2052,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty() || uiSlice.value.isGeneratingImage) return
         val imgCfg = uiState.value.imageProviderConfig
-        val sameHostAsChat = imgCfg.baseUrl.trimEnd('/')
-            .equals(uiState.value.onlineConfig.baseUrl.trimEnd('/'), ignoreCase = true)
-        val imageKey = apiKeyVault.loadApiKey(com.example.online.ApiKeyVault.IMAGE_SLOT)
-            ?: if (sameHostAsChat) apiKeyVault.loadApiKey(uiState.value.activeProviderId) ?: apiKeyVault.loadApiKey() else null
-        if (imageKey.isNullOrBlank()) {
+        val imageKey = com.example.online.ImageGenerationPolicy.resolveImageApiKey(
+            apiKeyVault.loadApiKey(com.example.online.ApiKeyVault.IMAGE_SLOT)
+        )
+        if (imageKey == null) {
             uiSlice.update {
-                it.copy(runtimeNotice = "An API key is required for this image provider. Save a key in the Image Generation dialog.")
+                it.copy(runtimeNotice = "An image API key is required. Save a separate key in the Image Generation dialog (chat keys are never reused for images).")
             }
             return
         }
@@ -2404,11 +2303,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         memoryRepository.setPreference(MemoryRepository.PREF_CUSTOM_SYSTEM_INSTRUCTIONS, instructions.trim())
     }
 
+    fun acknowledgeWakeWordConsent() {
+        uiSlice.update { it.copy(wakeWordConsentAckOverride = true) }
+        viewModelScope.launch {
+            memoryRepository.setPreference(MemoryRepository.PREF_WAKE_WORD_CONSENT_ACK, "true")
+        }
+    }
+
     fun setWakeWordEnabled(enabled: Boolean) {
         if (enabled) {
+            val consentAck = uiSlice.value.wakeWordConsentAckOverride || uiState.value.wakeWordConsentAcknowledged
             val started = wakeWordController.start(
                 hasMicPermission = voiceController.hasRecordAudioPermission(),
                 isOnDeviceSttAvailable = voiceController.isOnDeviceSttAvailable(),
+                consentAcknowledged = consentAck,
             )
             if (started) {
                 com.example.voice.WakeWordService.start(app)
@@ -2560,6 +2468,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
 
     fun shareChatText(content: String, filename: String, mimeType: String, chooserTitle: String) {
         com.example.chat.ChatTextExporter.shareTextFile(app, content, filename, mimeType, chooserTitle)
+            .onFailure { err ->
+                uiSlice.update {
+                    it.copy(runtimeNotice = "Could not share export file: ${err.message ?: "unexpected error"}")
+                }
+            }
     }
 
     fun setAutoUnloadMinutes(minutes: Int) = viewModelScope.launch {
@@ -2610,30 +2523,3 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 }
-
-private data class CoreStateBundle(
-    val slice: ChatAndFilterSlice,
-    val models: List<LocalModelSpec>,
-    val activeModel: LocalModelSpec?,
-    val isGenerating: Boolean,
-    val conversations: List<ConversationEntity>,
-    val messages: List<MessageEntity>,
-    val attachments: List<AttachmentEntity>,
-    val memories: List<MemoryFactEntity>,
-    val allMemories: List<MemoryFactEntity>,
-    val prefs: Map<String, String>,
-)
-
-private data class SystemStateBundle(
-    val hardware: HardwareProfile,
-    val audits: List<AgentActionLog>,
-    val capture: ScreenCaptureContext,
-    val captureActive: Boolean,
-    val voice: VoiceAssistantState,
-)
-
-private data class PermissionSnapshot(
-    val notificationsEnabled: Boolean,
-    val permissions: List<PermissionModule>,
-    val isOnDeviceSttAvailable: Boolean,
-)

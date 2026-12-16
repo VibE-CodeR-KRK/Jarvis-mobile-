@@ -26,6 +26,26 @@ object SensitiveDataGuard {
         RegexOption.IGNORE_CASE,
     )
 
+    // Known provider key/token prefixes (case-sensitive where prefix casing is fixed).
+    private val KNOWN_KEY_PREFIXES = Regex(
+        "\\b(?:sk-[A-Za-z0-9_-]{4,}|" +
+            "sk_live_[A-Za-z0-9_-]{4,}|" +
+            "rk_live_[A-Za-z0-9_-]{4,}|" +
+            "ghp_[A-Za-z0-9_-]{4,}|" +
+            "github_pat_[A-Za-z0-9_-]{4,}|" +
+            "AKIA[0-9A-Z]{6,}|" +
+            "AIza[0-9A-Za-z_-]{6,}|" +
+            "xox[0-9A-Za-z_-]{6,}|" +
+            "hf_[A-Za-z0-9]{4,}|" +
+            "nvapi-[A-Za-z0-9_-]{4,})",
+    )
+
+    // Bare assignments like "key is abcdef", "token = 123456", "secret: value1", "apikey=abcdef".
+    private val BARE_SECRET_ASSIGNMENT = Regex(
+        "\\b(?:key|token|secret|apikey)\\s*(?:\\bis\\b|[=:])\\s*[\"']?([^\\s\"',;]{6,})",
+        RegexOption.IGNORE_CASE,
+    )
+
     private val US_SSN_PATTERN = Regex("\\b\\d{3}-\\d{2}-\\d{4}\\b")
     private val INDIA_PAN_PATTERN = Regex("\\b[A-Za-z]{5}\\d{4}[A-Za-z]\\b")
     private val INDIA_AADHAAR_SPACED_PATTERN = Regex("\\b\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}\\b")
@@ -35,12 +55,14 @@ object SensitiveDataGuard {
     private val ASSIGNMENT_OPERATOR = Regex("(\\b(?:is|was|are|equals)\\b|[:=])", RegexOption.IGNORE_CASE)
 
     /**
-     * Returns true if [text] contains a password/token, payment card number, or government ID
-     * pattern or keyword and must never be stored automatically in memory.
+     * Returns true if [text] contains a password/token, known API key format, bare secret assignment,
+     * payment card number, or government ID pattern/keyword and must never be stored or sent online.
      */
     fun containsSensitiveData(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return false
+        if (KNOWN_KEY_PREFIXES.containsMatchIn(trimmed)) return true
+        if (BARE_SECRET_ASSIGNMENT.containsMatchIn(trimmed)) return true
         if (SECRET_KEYWORDS.containsMatchIn(trimmed)) return true
         if (GOV_ID_KEYWORDS.containsMatchIn(trimmed)) return true
         if (US_SSN_PATTERN.containsMatchIn(trimmed)) return true

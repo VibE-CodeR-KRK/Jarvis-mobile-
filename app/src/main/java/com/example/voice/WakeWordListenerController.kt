@@ -25,12 +25,13 @@ class WakeWordListenerController(
     fun start(
         hasMicPermission: Boolean,
         isOnDeviceSttAvailable: Boolean,
+        consentAcknowledged: Boolean = true,
     ): Boolean {
-        if (!hasMicPermission) {
+        if (!consentAcknowledged) {
             _state.value = WakeWordSessionState(
                 isEnabled = false,
                 isActivelyListening = false,
-                statusNote = "Microphone permission is required for wake-word detection.",
+                statusNote = CONSENT_REQUIRED_MESSAGE,
             )
             return false
         }
@@ -38,7 +39,15 @@ class WakeWordListenerController(
             _state.value = WakeWordSessionState(
                 isEnabled = false,
                 isActivelyListening = false,
-                statusNote = "On-device speech recognition is not available on this device. Wake-word cannot run offline here.",
+                statusNote = UNAVAILABLE_MESSAGE,
+            )
+            return false
+        }
+        if (!hasMicPermission) {
+            _state.value = WakeWordSessionState(
+                isEnabled = false,
+                isActivelyListening = false,
+                statusNote = "Microphone permission is required for wake-word detection.",
             )
             return false
         }
@@ -68,5 +77,14 @@ class WakeWordListenerController(
             )
         }
         return matched
+    }
+
+    companion object {
+        const val UNAVAILABLE_MESSAGE =
+            "Wake word needs on-device speech recognition, which this device does not have"
+        const val CONSENT_REQUIRED_MESSAGE =
+            "Review and accept the wake-word consent notice before turning it on."
+
+        fun shouldShowConsentDialog(consentAcknowledged: Boolean): Boolean = !consentAcknowledged
     }
 }

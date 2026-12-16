@@ -710,7 +710,7 @@ class OnlineApiClient(
             return msg?.takeIf { it.isNotEmpty() }
         }
 
-        private fun formatHttpError(code: Int, rawBytes: ByteArray, prefix: String): String {
+        internal fun formatHttpError(code: Int, rawBytes: ByteArray, prefix: String): String {
             val apiMsg = runCatching {
                 val root = OnlineJsonCodec.parse(rawBytes.toString(Charsets.UTF_8)) as? Map<*, *>
                 val err = root?.get("error") as? Map<*, *>
@@ -718,6 +718,7 @@ class OnlineApiClient(
             }.getOrNull()
             return when {
                 code == 401 -> "API key was rejected (HTTP 401). Check your key in Settings."
+                code == 402 -> "Out of credits or billing required (HTTP 402). Check your provider balance or switch providers."
                 code == 403 -> "Access denied by server (HTTP 403)."
                 code == 404 -> apiMsg ?: "Endpoint or model not found (HTTP 404). Check your base URL and model name."
                 code == 429 -> "Rate limit or quota reached (HTTP 429)."

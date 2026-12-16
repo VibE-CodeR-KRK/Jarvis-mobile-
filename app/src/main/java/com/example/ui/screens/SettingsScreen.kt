@@ -222,17 +222,6 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
-                        value = imageModelInput,
-                        onValueChange = { imageModelInput = it },
-                        label = { Text("Image model (optional)") },
-                        placeholder = { Text("gpt-image-1") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_online_image_model"),
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
                         value = apiKeyInput,
                         onValueChange = { apiKeyInput = it },
                         label = { Text(if (online.hasApiKey) "Replace API key (encrypted key saved)" else "API key") },

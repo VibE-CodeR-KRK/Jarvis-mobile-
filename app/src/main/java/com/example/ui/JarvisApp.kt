@@ -283,6 +283,7 @@ fun JarvisApp(
                         onDownloadPiperVoice = viewModel::downloadPiperVoice,
                         onDeletePiperVoice = viewModel::deletePiperVoice,
                         onSetWakeWordEnabled = viewModel::setWakeWordEnabled,
+                        onAcknowledgeWakeWordConsent = viewModel::acknowledgeWakeWordConsent,
                         onSetSpeechSpeedPercent = viewModel::setSpeechSpeedPercent,
                         onSaveOnlineTtsConfig = viewModel::saveOnlineTtsConfig,
                         onDeleteOnlineTtsKey = viewModel::deleteOnlineTtsKey,
