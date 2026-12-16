@@ -90,6 +90,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import com.example.online.AiProviderConfig
+import com.example.online.ModelPickerEntry
 import com.example.online.OnlineApiLimits
 import com.example.online.OnlineDisclosureFormatter
 import com.example.online.OnlineImageStorage
@@ -130,6 +132,20 @@ fun ChatScreen(
     onAcknowledgeOnlineConsent: () -> Unit = {},
     onGenerateImage: (String) -> Unit = {},
     onShowNotice: (String) -> Unit = {},
+    onSelectModelFromPicker: (ModelPickerEntry) -> Unit = {},
+    onSaveProviderConfig: (AiProviderConfig, String?) -> Unit = { _, _ -> },
+    onDeleteProviderKey: (String) -> Unit = {},
+    onRemoveCustomProvider: (String) -> Unit = {},
+    getMaskedProviderKey: (String) -> String? = { null },
+    onSaveImageProviderConfig: (String, String, String?) -> Unit = { _, _, _ -> },
+    getMaskedImageKey: () -> String? = { null },
+    onSetPersonaPreset: (String, String) -> Unit = { _, _ -> },
+    onExportChatAsMarkdown: () -> String = { "" },
+    onExportChatAsJson: () -> String = { "" },
+    onShareChatText: (content: String, filename: String, mimeType: String, chooserTitle: String) -> Unit = { _, _, _, _ -> },
+    onAcceptFallbackOffer: () -> Unit = {},
+    onDismissFallbackOffer: () -> Unit = {},
+    onStopWakeWord: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -137,6 +153,9 @@ fun ChatScreen(
     var inputText by rememberSaveable { mutableStateOf("") }
     var showThreadMenu by rememberSaveable { mutableStateOf(false) }
     var showModelPicker by rememberSaveable { mutableStateOf(false) }
+    var showAddProviderDialog by rememberSaveable { mutableStateOf(false) }
+    var editingProvider by remember { mutableStateOf<AiProviderConfig?>(null) }
+    var showPersonaDialog by rememberSaveable { mutableStateOf(false) }
     var showAttachMenu by rememberSaveable { mutableStateOf(false) }
     var offlineConfirmTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
     var inspectedAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
@@ -372,47 +391,73 @@ fun ChatScreen(
     }
 
     if (showGenerateImageDialog) {
-        AlertDialog(
-            onDismissRequest = { showGenerateImageDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Generate image online") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Only the prompt below is sent over HTTPS to ${state.onlineConfig.imageModel}. Saved memories, chats, and files are never sent. PALM never runs image models on the phone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = imagePromptInput,
-                        onValueChange = { imagePromptInput = it },
-                        label = { Text("Describe the image") },
-                        maxLines = 4,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("chat_generate_image_input"),
-                    )
+        GenerateImageDialog(
+            imageProviderConfig = state.imageProviderConfig,
+            maskedExistingKey = getMaskedImageKey(),
+            imagePromptInput = imagePromptInput,
+            isGenerating = state.isGeneratingImage,
+            onPromptChange = { imagePromptInput = it },
+            onSaveImageProvider = onSaveImageProviderConfig,
+            onGenerate = onGenerateImage,
+            onDismiss = { showGenerateImageDialog = false },
+        )
+    }
+
+    if (showModelPicker) {
+        ModelPickerDialog(
+            installedLocalModels = installedModels,
+            activeLocalModelId = state.activeModel?.id,
+            providers = state.providers,
+            activeProviderId = state.activeProviderId,
+            activeOnlineModel = state.onlineConfig.chatModel,
+            routeChatOnline = state.routeChatOnline,
+            onSelectModel = { entry ->
+                showModelPicker = false
+                if (!entry.isOffline && !state.onlineConfig.consentAcknowledged) {
+                    onSelectModelFromPicker(entry)
+                    showOnlineConsentDialog = true
+                } else {
+                    onSelectModelFromPicker(entry)
                 }
             },
-            confirmButton = {
-                TextButton(
-                    enabled = imagePromptInput.isNotBlank() && !state.isGeneratingImage,
-                    onClick = {
-                        val promptToGen = imagePromptInput
-                        imagePromptInput = ""
-                        showGenerateImageDialog = false
-                        onGenerateImage(promptToGen)
-                    },
-                    modifier = Modifier.testTag("chat_generate_image_submit"),
-                ) {
-                    Text("Generate")
-                }
+            onEditProvider = { prov ->
+                showModelPicker = false
+                editingProvider = prov
             },
-            dismissButton = {
-                TextButton(onClick = { showGenerateImageDialog = false }) {
-                    Text("Cancel")
-                }
+            onAddProvider = {
+                showModelPicker = false
+                editingProvider = null
+                showAddProviderDialog = true
             },
+            onManageLocalModels = {
+                showModelPicker = false
+                onOpenModels()
+            },
+            onDismiss = { showModelPicker = false },
+        )
+    }
+
+    if (showAddProviderDialog || editingProvider != null) {
+        val target = editingProvider
+        ProviderEditorDialog(
+            initialProvider = target,
+            maskedExistingKey = target?.let { getMaskedProviderKey(it.id) },
+            onSave = onSaveProviderConfig,
+            onDeleteKey = onDeleteProviderKey,
+            onRemoveProvider = onRemoveCustomProvider,
+            onDismiss = {
+                showAddProviderDialog = false
+                editingProvider = null
+            },
+        )
+    }
+
+    if (showPersonaDialog) {
+        PersonaPickerDialog(
+            currentPresetId = state.personaPreset,
+            customInstructions = state.customSystemInstructions,
+            onSelect = onSetPersonaPreset,
+            onDismiss = { showPersonaDialog = false },
         )
     }
 
@@ -590,7 +635,11 @@ fun ChatScreen(
     LaunchedEffect(state.activeMessages.size, state.streamingResponse) {
         val totalItems = state.activeMessages.size + if (state.streamingResponse != null) 1 else 0
         if (totalItems > 0) {
-            listState.animateScrollToItem(totalItems - 1)
+            if (state.streamingResponse != null) {
+                listState.scrollToItem(totalItems - 1)
+            } else {
+                listState.animateScrollToItem(totalItems - 1)
+            }
         }
     }
 
@@ -689,12 +738,19 @@ fun ChatScreen(
                                 Text(
                                     text = when {
                                         state.isSwitchingModel -> "Switching..."
+                                        state.routeChatOnline && state.onlineConfig.isReadyForChat -> state.onlineConfig.chatModel
                                         activeModel != null -> JarvisSampleCatalog.friendlyNameFor(activeModel)
                                         else -> "Model"
                                     },
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
+                                    color = if (state.routeChatOnline && state.onlineConfig.isReadyForChat) {
+                                        MaterialTheme.colorScheme.tertiary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 136.dp),
                                 )
                                 if (!state.isSwitchingModel) {
                                     Icon(
@@ -705,71 +761,6 @@ fun ChatScreen(
                                     )
                                 }
                             }
-                        }
-
-                        DropdownMenu(
-                            expanded = showModelPicker,
-                            onDismissRequest = { showModelPicker = false },
-                        ) {
-                            installedModels.forEach { installed ->
-                                val isCurrent = state.activeModel?.id == installed.id
-                                val friendly = JarvisSampleCatalog.friendlyNameFor(installed)
-                                DropdownMenuItem(
-                                    text = {
-                                        Column {
-                                            Text(
-                                                text = friendly,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = if (isCurrent) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.onSurface,
-                                            )
-                                            Text(
-                                                text = if (isCurrent) {
-                                                    "Active · ${String.format(Locale.US, "%.1f GB", installed.estimatedRamGb)} memory"
-                                                } else {
-                                                    "Needs ${String.format(Locale.US, "%.1f GB", installed.estimatedRamGb)} memory"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    },
-                                    trailingIcon = if (isCurrent) {
-                                        {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Check,
-                                                contentDescription = "Active model",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = {
-                                        showModelPicker = false
-                                        if (!isCurrent) {
-                                            onLoadModel(installed.id)
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("chat_model_option_${installed.id}"),
-                                )
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Manage models",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                                onClick = {
-                                    showModelPicker = false
-                                    onOpenModels()
-                                },
-                                modifier = Modifier.testTag("chat_model_picker_manage"),
-                            )
                         }
                     }
                 }
@@ -879,22 +870,26 @@ fun ChatScreen(
                         modifier = Modifier.testTag("chat_online_mode_chip"),
                     )
                 }
-                if (state.onlineConfig.isReadyForImages) {
-                    FilterChip(
-                        selected = state.isGeneratingImage,
-                        enabled = !state.isGeneratingImage,
-                        onClick = { showGenerateImageDialog = true },
-                        label = { Text(if (state.isGeneratingImage) "Generating..." else "Generate image") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Outlined.Image,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        modifier = Modifier.testTag("chat_generate_image_chip"),
-                    )
-                }
+                FilterChip(
+                    selected = state.personaPreset != "default",
+                    onClick = { showPersonaDialog = true },
+                    label = { Text("Persona") },
+                    modifier = Modifier.testTag("chat_persona_chip"),
+                )
+                FilterChip(
+                    selected = state.isGeneratingImage,
+                    enabled = !state.isGeneratingImage,
+                    onClick = { showGenerateImageDialog = true },
+                    label = { Text(if (state.isGeneratingImage) "Generating..." else "Image") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.Image,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    modifier = Modifier.testTag("chat_generate_image_chip"),
+                )
                 if (state.activeMessages.isNotEmpty()) {
                     Box {
                         FilterChip(
@@ -950,6 +945,41 @@ fun ChatScreen(
                                     requestSharePdf(doc)
                                 },
                                 modifier = Modifier.testTag("chat_save_pdf_share_option"),
+                            )
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            DropdownMenuItem(
+                                text = { Text("Share Markdown (.md)") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Description,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showSaveChatPdfMenu = false
+                                    val md = onExportChatAsMarkdown()
+                                    if (md.isNotBlank()) {
+                                        onShareChatText(md, "palm_chat_export.md", "text/markdown", "Share Markdown chat")
+                                    }
+                                },
+                                modifier = Modifier.testTag("chat_export_markdown_option"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Share JSON (.json)") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Share,
+                                        contentDescription = null,
+                                    )
+                                },
+                                onClick = {
+                                    showSaveChatPdfMenu = false
+                                    val json = onExportChatAsJson()
+                                    if (json.isNotBlank()) {
+                                        onShareChatText(json, "palm_chat_export.json", "application/json", "Share JSON chat")
+                                    }
+                                },
+                                modifier = Modifier.testTag("chat_export_json_option"),
                             )
                         }
                     }
@@ -1105,36 +1135,26 @@ fun ChatScreen(
 
             if (state.streamingResponse != null) {
                 item(key = "streaming_active") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .background(MaterialTheme.colorScheme.surfaceContainer)
-                            .border(
-                                1.dp,
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
-                                MaterialTheme.shapes.medium,
-                            )
-                            .padding(14.dp),
-                    ) {
-                        TelemetryPill(
-                            label = when {
-                                state.isSearchingWeb -> "SEARCHING WEB"
-                                state.routeChatOnline && state.streamingTps <= 0f -> "WAITING ONLINE"
-                                else -> "THINKING · ${String.format(Locale.US, "%.1f", state.streamingTps)} tok/s"
-                            },
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = state.streamingResponse.ifBlank {
-                                if (state.isSearchingWeb) "Searching the web..." else "Thinking..."
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
+                    StreamingReplyCard(
+                        streamingResponse = state.streamingResponse,
+                        streamingTps = state.streamingTps,
+                        isSearchingWeb = state.isSearchingWeb,
+                        routeChatOnline = state.routeChatOnline,
+                    )
                 }
             }
+        }
+
+        if (state.isWakeWordListening) {
+            WakeWordActiveBanner(onStop = onStopWakeWord)
+        }
+
+        state.pendingFallbackOffer?.let { offer ->
+            FallbackOfferCard(
+                offer = offer,
+                onAccept = onAcceptFallbackOffer,
+                onDismiss = onDismissFallbackOffer,
+            )
         }
 
         if (!showFirstLaunchSetup) {
@@ -1295,6 +1315,7 @@ fun ChatScreen(
                 OutlinedTextField(
                     value = inputText,
                     onValueChange = { inputText = it },
+                    enabled = !state.isGenerating,
                     placeholder = {
                         Text(
                             text = when {
@@ -1538,291 +1559,3 @@ private fun FirstLaunchSetupCard(
     }
 }
 
-@Composable
-private fun MessageItemRow(
-    message: MessageEntity,
-    generatedImage: AttachmentEntity? = null,
-    exportEnabled: Boolean = true,
-    onSaveGeneratedImage: (AttachmentEntity) -> Unit = {},
-    onShareGeneratedImage: (AttachmentEntity) -> Unit = {},
-    onSaveReplyPdf: (MessageEntity) -> Unit = {},
-    onShareReplyPdf: (MessageEntity) -> Unit = {},
-) {
-    val isUser = message.role == "USER"
-    if (isUser) {
-        Box(
-            modifier = Modifier.fillMaxWidth(),
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            Column(
-                modifier = Modifier
-                    .widthIn(max = 310.dp)
-                    .clip(MaterialTheme.shapes.medium)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, MaterialTheme.shapes.medium)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (message.sourceNote.isNotBlank()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AttachFile,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = message.sourceNote,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("user_message_attachment_note"),
-                        )
-                    }
-                }
-                Text(
-                    text = message.content,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
-    } else {
-        var showExportMenu by remember(message.id) { mutableStateOf(false) }
-        val originLabel = remember(message.modelName, message.backendName) {
-            OnlineDisclosureFormatter.formatMessageOriginLabel(message.modelName, message.backendName)
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(MaterialTheme.shapes.medium)
-                .background(MaterialTheme.colorScheme.surfaceContainer)
-                .border(1.dp, MaterialTheme.colorScheme.outline, MaterialTheme.shapes.medium)
-                .padding(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 6.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = originLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (message.backendName == OnlineApiLimits.BACKEND_ONLINE_CHAT ||
-                        message.backendName == OnlineApiLimits.BACKEND_ONLINE_IMAGE
-                    ) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.primary
-                    },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (message.tokensPerSec > 0f) {
-                    Text(
-                        text = "${String.format(Locale.US, "%.1f", message.tokensPerSec)} tok/s",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-            if (generatedImage != null) {
-                val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, generatedImage.localFilePath) {
-                    value = withContext(Dispatchers.IO) {
-                        OnlineImageStorage.decodePreviewBitmap(File(generatedImage.localFilePath))
-                    }
-                }
-                bitmap?.let { bmp ->
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = message.content,
-                        contentScale = ContentScale.FillWidth,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                            .testTag("generated_image_preview_${generatedImage.id}"),
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = { onSaveGeneratedImage(generatedImage) },
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("generated_image_save_${generatedImage.id}"),
-                        ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.size(4.dp))
-                            Text("Save", style = MaterialTheme.typography.labelSmall)
-                        }
-                        TextButton(
-                            onClick = { onShareGeneratedImage(generatedImage) },
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("generated_image_share_${generatedImage.id}"),
-                        ) {
-                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.size(4.dp))
-                            Text("Share", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
-            }
-            Text(
-                text = message.content,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (message.sourceNote.isNotBlank()) {
-                    Text(
-                        text = message.sourceNote,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp)
-                            .testTag("message_source_note"),
-                    )
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-                Box {
-                    TextButton(
-                        onClick = { showExportMenu = true },
-                        enabled = exportEnabled,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("message_export_pdf_${message.id}"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PictureAsPdf,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.size(4.dp))
-                        Text(
-                            text = stringResource(R.string.pdf_export_reply),
-                            style = MaterialTheme.typography.labelSmall,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = showExportMenu,
-                        onDismissRequest = { showExportMenu = false },
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.pdf_save_to_device)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.PictureAsPdf,
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                showExportMenu = false
-                                onSaveReplyPdf(message)
-                            },
-                            modifier = Modifier.testTag("message_export_pdf_save_${message.id}"),
-                        )
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.pdf_share_via_sheet)) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Share,
-                                    contentDescription = null,
-                                )
-                            },
-                            onClick = {
-                                showExportMenu = false
-                                onShareReplyPdf(message)
-                            },
-                            modifier = Modifier.testTag("message_export_pdf_share_${message.id}"),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AttachmentChip(
-    attachment: AttachmentEntity,
-    isPending: Boolean = false,
-    onInspect: () -> Unit,
-    onRemove: () -> Unit,
-) {
-    val kind = AttachmentKind.fromStorage(attachment.kind)
-    val borderColor = if (attachment.isPartiallyRead) CautionAmber.copy(alpha = 0.7f)
-    else MaterialTheme.colorScheme.outline
-
-    Row(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 48.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
-            .clickable(onClick = onInspect)
-            .padding(start = 10.dp, end = 2.dp)
-            .testTag("attachment_chip_${attachment.id}"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Icon(
-            imageVector = if (kind == AttachmentKind.IMAGE_OCR || kind == AttachmentKind.IMAGE_VISION) {
-                Icons.Outlined.ImageSearch
-            } else {
-                Icons.Outlined.Description
-            },
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(16.dp),
-        )
-        Column(modifier = Modifier.widthIn(max = 180.dp)) {
-            Text(
-                text = attachment.displayName,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = buildString {
-                    append(kind.displayLabel)
-                    if (attachment.isPartiallyRead) append(" · Partly read")
-                    if (isPending) append(" · Ready to send")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (attachment.isPartiallyRead) CautionAmber else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconButton(
-            onClick = onRemove,
-            modifier = Modifier
-                .size(48.dp)
-                .testTag("attachment_remove_${attachment.id}"),
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Close,
-                contentDescription = "Remove ${attachment.displayName}",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}

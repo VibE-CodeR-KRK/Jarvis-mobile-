@@ -3,6 +3,7 @@ package com.example.online
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.example.memory.SensitiveDataGuard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -121,6 +122,8 @@ class OnlineApiClient(
         recentHistory: List<Pair<String, String>>,
         approvedMemoryLines: List<String>,
         attachedFileText: String = "",
+        systemInstructions: String = "",
+        webSearchContextText: String = "",
     ): OnlineChatOutcome = withContext(Dispatchers.IO) {
         val urlCheck = OnlineUrlValidator.validateHttpsBaseUrl(config.baseUrl)
         if (urlCheck !is BaseUrlValidationResult.Valid) {
@@ -143,6 +146,8 @@ class OnlineApiClient(
             approvedMemoryLines = approvedMemoryLines,
             includeMemoriesApproved = config.includeMemoriesApproved,
             attachedFileText = attachedFileText,
+            systemInstructions = systemInstructions,
+            webSearchContextText = webSearchContextText,
         )
         val jsonBody = OnlineJsonCodec.encodeChatRequest(payload)
         val request = Request.Builder()
@@ -157,8 +162,11 @@ class OnlineApiClient(
                 val rawBytes = readBodyCapped(resp.body, OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES)
                 val bodyText = rawBytes.toString(Charsets.UTF_8)
                 if (!resp.isSuccessful) {
+                    val errorMsg = formatHttpError(resp.code, rawBytes, "Online reply failed")
                     return@withContext OnlineChatOutcome.Error(
-                        formatHttpError(resp.code, rawBytes, "Online reply failed"),
+                        reason = errorMsg,
+                        statusCode = resp.code,
+                        isRecoverableWithFallback = resp.code in setOf(401, 402, 429),
                     )
                 }
                 parseChatCompletionResponse(bodyText, fallbackModel = config.chatModel)
@@ -171,10 +179,140 @@ class OnlineApiClient(
                     "Could not reach ${urlCheck.host} — using your offline model instead."
                 )
             } else {
-                OnlineChatOutcome.Error(friendlyNetworkError(e))
+                OnlineChatOutcome.Error(
+                    reason = friendlyNetworkError(e),
+                    statusCode = 0,
+                    isRecoverableWithFallback = true,
+                )
             }
         } catch (e: Exception) {
             OnlineChatOutcome.Error(e.message ?: "Could not read the online reply.")
+        }
+    }
+
+    suspend fun sendChatCompletionStream(
+        config: OnlineApiConfig,
+        apiKey: String,
+        currentPrompt: String,
+        recentHistory: List<Pair<String, String>>,
+        approvedMemoryLines: List<String>,
+        attachedFileText: String = "",
+        systemInstructions: String = "",
+        webSearchContextText: String = "",
+        onToken: (String) -> Unit,
+    ): OnlineChatOutcome = withContext(Dispatchers.IO) {
+        val urlCheck = OnlineUrlValidator.validateHttpsBaseUrl(config.baseUrl)
+        if (urlCheck !is BaseUrlValidationResult.Valid) {
+            return@withContext OnlineChatOutcome.Error((urlCheck as BaseUrlValidationResult.Invalid).reason)
+        }
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext OnlineChatOutcome.Error("No API key saved. Add one in Settings → Online AI (API).")
+        }
+        if (!connectivityChecker.hasInternet()) {
+            return@withContext OnlineChatOutcome.FallbackToOffline(
+                "No internet connection — using your offline model instead."
+            )
+        }
+
+        val payload = OnlineDisclosureFormatter.buildChatPayload(
+            model = config.chatModel,
+            currentPrompt = currentPrompt,
+            recentHistory = recentHistory,
+            approvedMemoryLines = approvedMemoryLines,
+            includeMemoriesApproved = config.includeMemoriesApproved,
+            attachedFileText = attachedFileText,
+            systemInstructions = systemInstructions,
+            webSearchContextText = webSearchContextText,
+        )
+        val jsonBody = OnlineJsonCodec.encodeChatRequest(payload, stream = true)
+        val request = Request.Builder()
+            .url("${urlCheck.normalizedUrl}/chat/completions")
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Authorization", "Bearer $cleanKey")
+            .header("Accept", "text/event-stream, application/json")
+            .build()
+
+        try {
+            chatHttpClient.newCall(request).awaitCancellable().use { resp ->
+                if (!resp.isSuccessful) {
+                    val rawBytes = readBodyCapped(resp.body, OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES)
+                    val errorMsg = formatHttpError(resp.code, rawBytes, "Online reply failed")
+                    return@withContext OnlineChatOutcome.Error(
+                        reason = errorMsg,
+                        statusCode = resp.code,
+                        isRecoverableWithFallback = resp.code in setOf(401, 402, 429),
+                    )
+                }
+
+                val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                val body = resp.body ?: return@withContext OnlineChatOutcome.Error("Empty response from server.")
+
+                if (!contentType.contains("event-stream")) {
+                    val rawBytes = readBodyCapped(body, OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES)
+                    val parsed = parseChatCompletionResponse(rawBytes.toString(Charsets.UTF_8), config.chatModel)
+                    if (parsed is OnlineChatOutcome.Success) {
+                        onToken(parsed.content)
+                    }
+                    return@withContext parsed
+                }
+
+                val accumulated = StringBuilder()
+                var modelUsed = config.chatModel
+                var totalTokens = 0
+                var bytesRead = 0L
+
+                body.source().use { source ->
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        bytesRead += line.length + 1
+                        if (bytesRead > OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES) {
+                            throw IOException("Streaming response exceeded size limit.")
+                        }
+                        when (val parsed = parseSseLine(line)) {
+                            is SseParseResult.Ignore -> continue
+                            is SseParseResult.Done -> break
+                            is SseParseResult.Error -> return@withContext OnlineChatOutcome.Error(parsed.reason)
+                            is SseParseResult.Delta -> {
+                                if (!parsed.model.isNullOrBlank()) modelUsed = parsed.model
+                                if (parsed.totalTokens != null && parsed.totalTokens > 0) {
+                                    totalTokens = parsed.totalTokens
+                                }
+                                if (!parsed.text.isNullOrEmpty()) {
+                                    accumulated.append(parsed.text)
+                                    onToken(parsed.text)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val finalContent = accumulated.toString().trim()
+                if (finalContent.isEmpty()) {
+                    return@withContext OnlineChatOutcome.Error("Server returned an empty streaming reply.")
+                }
+                OnlineChatOutcome.Success(
+                    content = finalContent,
+                    modelUsed = modelUsed,
+                    totalTokens = totalTokens,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            if (isConnectivityFailure(e)) {
+                OnlineChatOutcome.FallbackToOffline(
+                    "Could not reach ${urlCheck.host} — using your offline model instead."
+                )
+            } else {
+                OnlineChatOutcome.Error(
+                    reason = friendlyNetworkError(e),
+                    statusCode = 0,
+                    isRecoverableWithFallback = true,
+                )
+            }
+        } catch (e: Exception) {
+            OnlineChatOutcome.Error(e.message ?: "Could not read the streaming online reply.")
         }
     }
 
@@ -254,6 +392,74 @@ class OnlineApiClient(
             }
         } catch (e: Exception) {
             OnlineImageOutcome.Error(e.message ?: "Image generation failed.")
+        }
+    }
+
+    suspend fun synthesizeSpeech(
+        config: OnlineTtsConfig,
+        apiKey: String,
+        text: String,
+        speedPercent: Int = 100,
+    ): OnlineTtsOutcome = withContext(Dispatchers.IO) {
+        val cleanText = text.trim()
+        if (cleanText.isEmpty()) {
+            return@withContext OnlineTtsOutcome.Error("Nothing to speak.")
+        }
+        if (SensitiveDataGuard.containsSensitiveData(cleanText) ||
+            SensitiveDataGuard.isSecretAssignment(cleanText)
+        ) {
+            return@withContext OnlineTtsOutcome.Error(
+                "Blocked Online TTS: text appears to contain sensitive data. Using local voice instead."
+            )
+        }
+        val urlCheck = OnlineUrlValidator.validateHttpsBaseUrl(config.baseUrl)
+        if (urlCheck !is BaseUrlValidationResult.Valid) {
+            return@withContext OnlineTtsOutcome.Error((urlCheck as BaseUrlValidationResult.Invalid).reason)
+        }
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isEmpty()) {
+            return@withContext OnlineTtsOutcome.Error("No Online TTS API key saved.")
+        }
+        if (!connectivityChecker.hasInternet()) {
+            return@withContext OnlineTtsOutcome.Error("No internet connection for Online TTS.")
+        }
+
+        val cappedText = cleanText.take(OnlineTtsLimits.MAX_TTS_INPUT_CHARS)
+        val speedFactor = (speedPercent.coerceIn(50, 200)) / 100f
+        val jsonBody = OnlineJsonCodec.encodeSpeechRequest(
+            model = config.model,
+            voice = config.voice,
+            input = cappedText,
+            speed = speedFactor,
+        )
+        val request = Request.Builder()
+            .url("${urlCheck.normalizedUrl}/audio/speech")
+            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Authorization", "Bearer $cleanKey")
+            .header("Accept", "audio/mpeg, audio/*")
+            .build()
+
+        try {
+            chatHttpClient.newCall(request).awaitCancellable().use { resp ->
+                val rawBytes = readBodyCapped(resp.body, OnlineTtsLimits.MAX_TTS_AUDIO_BYTES)
+                if (!resp.isSuccessful) {
+                    return@withContext OnlineTtsOutcome.Error(
+                        formatHttpError(resp.code, rawBytes, "Online TTS failed")
+                    )
+                }
+                if (rawBytes.isEmpty()) {
+                    return@withContext OnlineTtsOutcome.Error("Online TTS returned empty audio.")
+                }
+                val mime = resp.header("Content-Type")?.substringBefore(';')?.trim()
+                    ?.takeIf { it.startsWith("audio/") } ?: "audio/mpeg"
+                OnlineTtsOutcome.Success(audioBytes = rawBytes, mimeType = mime)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            OnlineTtsOutcome.Error(friendlyNetworkError(e))
+        } catch (e: Exception) {
+            OnlineTtsOutcome.Error(e.message ?: "Online TTS failed.")
         }
     }
 
@@ -384,6 +590,47 @@ class OnlineApiClient(
             return OnlineChatOutcome.Success(
                 content = content,
                 modelUsed = modelUsed,
+                totalTokens = totalTokens,
+            )
+        }
+
+        sealed interface SseParseResult {
+            data object Ignore : SseParseResult
+            data object Done : SseParseResult
+            data class Delta(
+                val text: String?,
+                val model: String?,
+                val totalTokens: Int?,
+            ) : SseParseResult
+            data class Error(val reason: String) : SseParseResult
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        fun parseSseLine(rawLine: String): SseParseResult {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith(":")) return SseParseResult.Ignore
+            if (!line.startsWith("data:")) return SseParseResult.Ignore
+            val payload = line.removePrefix("data:").trim()
+            if (payload.isEmpty()) return SseParseResult.Ignore
+            if (payload == "[DONE]") return SseParseResult.Done
+
+            val root = runCatching { OnlineJsonCodec.parse(payload) as? Map<String, Any?> }.getOrNull()
+                ?: return SseParseResult.Ignore
+
+            extractErrorMessage(root)?.let { return SseParseResult.Error(it) }
+
+            val model = (root["model"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val choices = root["choices"] as? List<Any?>
+            val firstChoice = choices?.firstOrNull() as? Map<String, Any?>
+            val delta = firstChoice?.get("delta") as? Map<String, Any?>
+            val deltaText = (delta?.get("content") as? String)
+                ?: (firstChoice?.get("message") as? Map<String, Any?>)?.get("content") as? String
+            val usage = root["usage"] as? Map<String, Any?>
+            val totalTokens = (usage?.get("total_tokens") as? Number)?.toInt()
+
+            return SseParseResult.Delta(
+                text = deltaText,
+                model = model,
                 totalTokens = totalTokens,
             )
         }

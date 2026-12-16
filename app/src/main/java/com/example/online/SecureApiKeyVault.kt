@@ -127,29 +127,29 @@ class ApiKeyVault(
     private val cipher: VaultCipher,
     private val base64: Base64Codec = AndroidBase64Codec,
 ) {
-    fun saveApiKey(rawKey: String): Boolean {
+    fun saveApiKey(rawKey: String, keySlot: String = DEFAULT_SLOT): Boolean {
         val trimmed = rawKey.trim()
         if (trimmed.isEmpty()) {
-            deleteApiKey()
+            deleteApiKey(keySlot)
             return false
         }
         val plainBytes = trimmed.toByteArray(Charsets.UTF_8)
         return try {
             val (iv, ciphertext) = cipher.encrypt(plainBytes)
-            store.putString(KEY_IV, base64.encode(iv))
-            store.putString(KEY_CIPHERTEXT, base64.encode(ciphertext))
+            store.putString(slotIvKey(keySlot), base64.encode(iv))
+            store.putString(slotCtKey(keySlot), base64.encode(ciphertext))
             true
         } finally {
             plainBytes.fill(0)
         }
     }
 
-    fun hasApiKey(): Boolean =
-        !store.getString(KEY_IV).isNullOrBlank() && !store.getString(KEY_CIPHERTEXT).isNullOrBlank()
+    fun hasApiKey(keySlot: String = DEFAULT_SLOT): Boolean =
+        !store.getString(slotIvKey(keySlot)).isNullOrBlank() && !store.getString(slotCtKey(keySlot)).isNullOrBlank()
 
-    fun loadApiKey(): String? {
-        val ivB64 = store.getString(KEY_IV) ?: return null
-        val ctB64 = store.getString(KEY_CIPHERTEXT) ?: return null
+    fun loadApiKey(keySlot: String = DEFAULT_SLOT): String? {
+        val ivB64 = store.getString(slotIvKey(keySlot)) ?: return null
+        val ctB64 = store.getString(slotCtKey(keySlot)) ?: return null
         if (ivB64.isBlank() || ctB64.isBlank()) return null
         return runCatching {
             val iv = base64.decode(ivB64)
@@ -163,15 +163,35 @@ class ApiKeyVault(
         }.getOrNull()
     }
 
-    fun deleteApiKey() {
-        store.remove(KEY_IV)
-        store.remove(KEY_CIPHERTEXT)
-        cipher.deleteKey()
+    fun deleteApiKey(keySlot: String = DEFAULT_SLOT) {
+        store.remove(slotIvKey(keySlot))
+        store.remove(slotCtKey(keySlot))
+        if (keySlot == DEFAULT_SLOT) {
+            cipher.deleteKey()
+        }
+    }
+
+    fun getMaskedKey(keySlot: String = DEFAULT_SLOT): String? {
+        val key = loadApiKey(keySlot) ?: return null
+        return if (key.length > 8) {
+            "${key.take(3)}...${key.takeLast(4)}"
+        } else {
+            "••••••••"
+        }
     }
 
     companion object {
+        const val DEFAULT_SLOT = "default"
+        const val IMAGE_SLOT = "image_generation"
+        const val TTS_SLOT = "online_tts"
         private const val KEY_IV = "api_key_iv"
         private const val KEY_CIPHERTEXT = "api_key_ct"
+
+        fun slotIvKey(slot: String): String =
+            if (slot == DEFAULT_SLOT) KEY_IV else "${KEY_IV}_$slot"
+
+        fun slotCtKey(slot: String): String =
+            if (slot == DEFAULT_SLOT) KEY_CIPHERTEXT else "${KEY_CIPHERTEXT}_$slot"
 
         fun createDefault(context: Context): ApiKeyVault = ApiKeyVault(
             store = SharedPrefsVaultStore(context.applicationContext),

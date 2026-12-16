@@ -28,10 +28,10 @@ object OnlineJsonCodec {
 
     fun quote(value: String): String = "\"${escapeString(value)}\""
 
-    fun encodeChatRequest(payload: OnlineChatPayload): String = buildString {
+    fun encodeChatRequest(payload: OnlineChatPayload, stream: Boolean = false): String = buildString {
         append('{')
         append("\"model\":").append(quote(payload.model)).append(',')
-        append("\"stream\":false,")
+        append("\"stream\":").append(stream).append(',')
         append("\"messages\":[")
         payload.messages.forEachIndexed { idx, msg ->
             if (idx > 0) append(',')
@@ -52,6 +52,21 @@ object OnlineJsonCodec {
         append("\"prompt\":").append(quote(prompt.trim())).append(',')
         append("\"n\":1,")
         append("\"size\":").append(quote(size))
+        append('}')
+    }
+
+    fun encodeSpeechRequest(
+        model: String,
+        voice: String,
+        input: String,
+        speed: Float = 1.0f,
+    ): String = buildString {
+        val clampedSpeed = speed.coerceIn(0.5f, 2.0f)
+        append('{')
+        append("\"model\":").append(quote(model.trim())).append(',')
+        append("\"voice\":").append(quote(voice.trim())).append(',')
+        append("\"input\":").append(quote(input.trim())).append(',')
+        append("\"speed\":").append(clampedSpeed)
         append('}')
     }
 

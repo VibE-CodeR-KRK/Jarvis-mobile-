@@ -30,10 +30,17 @@ class OfflineVoiceController(private val context: Context) {
     private var tts: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var offlineTtsVoiceFound: Boolean = false
+    private var speechRatePercent: Int = 100
 
     init {
         refreshCapabilities()
         initOfflineTts()
+    }
+
+    fun setSpeechRatePercent(percent: Int) {
+        val clamped = percent.coerceIn(50, 200)
+        speechRatePercent = clamped
+        tts?.setSpeechRate(clamped / 100f)
     }
 
     fun refreshCapabilities() {
@@ -179,6 +186,7 @@ class OfflineVoiceController(private val context: Context) {
             }
             return
         }
+        engine.setSpeechRate(speechRatePercent / 100f)
         val utteranceId = UUID.randomUUID().toString()
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }

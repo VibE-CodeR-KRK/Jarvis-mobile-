@@ -202,6 +202,20 @@ fun JarvisApp(
                         onShowNotice = { notice ->
                             appScope.launch { snackbarHostState.showSnackbar(notice) }
                         },
+                        onSelectModelFromPicker = viewModel::selectModelFromPicker,
+                        onSaveProviderConfig = viewModel::saveProviderConfig,
+                        onDeleteProviderKey = viewModel::deleteProviderKey,
+                        onRemoveCustomProvider = viewModel::removeCustomProvider,
+                        getMaskedProviderKey = viewModel::getMaskedProviderKey,
+                        onSaveImageProviderConfig = viewModel::saveImageProviderConfig,
+                        getMaskedImageKey = viewModel::getMaskedImageKey,
+                        onSetPersonaPreset = viewModel::setPersonaPreset,
+                        onExportChatAsMarkdown = viewModel::exportCurrentChatAsMarkdown,
+                        onExportChatAsJson = viewModel::exportCurrentChatAsJson,
+                        onShareChatText = viewModel::shareChatText,
+                        onAcceptFallbackOffer = viewModel::acceptFallbackOffer,
+                        onDismissFallbackOffer = viewModel::dismissFallbackOffer,
+                        onStopWakeWord = { viewModel.setWakeWordEnabled(false) },
                     )
                 }
 
@@ -268,6 +282,11 @@ fun JarvisApp(
                         onSelectTtsVoice = viewModel::selectTtsVoice,
                         onDownloadPiperVoice = viewModel::downloadPiperVoice,
                         onDeletePiperVoice = viewModel::deletePiperVoice,
+                        onSetWakeWordEnabled = viewModel::setWakeWordEnabled,
+                        onSetSpeechSpeedPercent = viewModel::setSpeechSpeedPercent,
+                        onSaveOnlineTtsConfig = viewModel::saveOnlineTtsConfig,
+                        onDeleteOnlineTtsKey = viewModel::deleteOnlineTtsKey,
+                        getMaskedOnlineTtsKey = viewModel::getMaskedOnlineTtsKey,
                     )
                 }
 

@@ -211,9 +211,22 @@ class AttachmentRepository(
     suspend fun buildPromptContext(
         conversationId: String,
         prompt: String,
+    ): AttachmentPromptContext? = buildPromptContextForAttachments(
+        conversationId = conversationId,
+        prompt = prompt,
+        allowedAttachmentIds = emptySet(),
+    )
+
+    suspend fun buildPromptContextForAttachments(
+        conversationId: String,
+        prompt: String,
+        allowedAttachmentIds: Set<String>,
     ): AttachmentPromptContext? = withContext(Dispatchers.IO) {
         val attachments = attachmentDao.getAttachmentsForConversation(conversationId)
             .filterNot { AttachmentKind.fromStorage(it.kind) == AttachmentKind.GENERATED_IMAGE }
+            .let { list ->
+                if (allowedAttachmentIds.isNotEmpty()) list.filter { it.id in allowedAttachmentIds } else list
+            }
         if (attachments.isEmpty()) return@withContext null
         val byId = attachments.associateBy { it.id }
         val latest = attachments.last()
@@ -227,6 +240,7 @@ class AttachmentRepository(
                     limit = AttachmentLimits.PROMPT_MAX_CHUNKS * 2,
                 )
             }.getOrDefault(emptyList())
+                .filter { allowedAttachmentIds.isEmpty() || it.attachmentId in allowedAttachmentIds }
                 .sortedWith(
                     compareByDescending<DocumentChunkEntity> { it.attachmentId == latest.id }
                         .thenBy { it.chunkIndex }
@@ -246,7 +260,7 @@ class AttachmentRepository(
                 attachmentDao.getChunksForConversation(
                     conversationId = conversationId,
                     limit = AttachmentLimits.PROMPT_MAX_CHUNKS,
-                )
+                ).filter { allowedAttachmentIds.isEmpty() || it.attachmentId in allowedAttachmentIds }
             }
         } else {
             emptyList()

@@ -251,5 +251,23 @@ class Step2OnlineApiTest {
         )
         assertTrue(payload.messages.any { it.role == "system" && it.content.contains("Important project specification details") })
     }
+
+    @Test
+    fun onlineSearchAndAttachmentIsolation_tests() {
+        // Verify sensitive data guard screens search queries / prompts before online send
+        val sensitivePrompt = "my api key is sk-live-secret-12345"
+        assertTrue(com.example.memory.SensitiveDataGuard.containsSensitiveData(sensitivePrompt) || com.example.memory.SensitiveDataGuard.isSecretAssignment(sensitivePrompt))
+
+        // Verify clean attachment isolation: payload without attachment does not include attachment text
+        val cleanPayload = OnlineDisclosureFormatter.buildChatPayload(
+            model = "gpt-4o-mini",
+            currentPrompt = "Hello",
+            recentHistory = emptyList(),
+            approvedMemoryLines = emptyList(),
+            includeMemoriesApproved = false,
+            attachedFileText = "",
+        )
+        assertFalse(cleanPayload.messages.any { it.role == "system" && it.content.contains("Important project specification details") })
+    }
 }
 

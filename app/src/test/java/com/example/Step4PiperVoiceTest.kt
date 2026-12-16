@@ -114,6 +114,7 @@ class Step4PiperVoiceTest {
                 voiceDir: File,
                 spec: PiperVoiceSpec,
                 text: String,
+                speedPercent: Int,
             ): PiperSpeakResult {
                 invokeCount++
                 return PiperSpeakResult.Spoken(measuredPeakRamMb = 142)

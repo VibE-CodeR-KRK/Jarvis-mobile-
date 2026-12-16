@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,12 +35,14 @@ import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,8 +58,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.online.OnlineTtsLimits
 import com.example.ui.JarvisUiState
 import com.example.voice.PiperSha256Validator
 import com.example.voice.PiperVoiceCatalog
@@ -70,6 +76,7 @@ import com.example.ui.theme.NominalGreen
 import kotlin.math.abs
 import kotlin.math.sin
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoiceScreen(
     state: JarvisUiState,
@@ -84,12 +91,77 @@ fun VoiceScreen(
     onSelectTtsVoice: (String) -> Unit = {},
     onDownloadPiperVoice: (voiceId: String, expectedSha256: String, allowThisDownloadOffline: Boolean) -> Unit = { _, _, _ -> },
     onDeletePiperVoice: (String) -> Unit = {},
+    onSetWakeWordEnabled: (Boolean) -> Unit = {},
+    onSetSpeechSpeedPercent: (Int) -> Unit = {},
+    onSaveOnlineTtsConfig: (enabled: Boolean, baseUrl: String, model: String, voice: String, apiKey: String?) -> Unit = { _, _, _, _, _ -> },
+    onDeleteOnlineTtsKey: () -> Unit = {},
+    getMaskedOnlineTtsKey: () -> String? = { null },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val voice = state.voiceState
     var downloadDialogTarget by remember { mutableStateOf<PiperVoiceSpec?>(null) }
     var sha256Input by remember { mutableStateOf("") }
+    var showWakeWordConsentDialog by remember { mutableStateOf(false) }
+    var pendingWakeWordAfterMicPermission by remember { mutableStateOf(false) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        onPermissionChanged()
+        val enableWakeWord = pendingWakeWordAfterMicPermission
+        pendingWakeWordAfterMicPermission = false
+        if (granted) {
+            if (enableWakeWord) {
+                onSetWakeWordEnabled(true)
+            } else {
+                onStartListening()
+            }
+        }
+    }
+
+    if (showWakeWordConsentDialog) {
+        AlertDialog(
+            onDismissRequest = { showWakeWordConsentDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Enable Wake-Word Detection?") },
+            text = {
+                Text(
+                    text = "When enabled, PALM listens locally for 'Hey PALM' or 'PALM'. A persistent notification with a 'Stop' action is always kept visible while listening. Microphone audio is processed entirely on-device and is never sent online. To activate, grant Microphone permission via the standard system dialog.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showWakeWordConsentDialog = false
+                        if (!state.isOnDeviceSttAvailable) {
+                            onWakeWordClick()
+                        } else {
+                            val hasMic = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasMic) {
+                                onSetWakeWordEnabled(true)
+                            } else {
+                                pendingWakeWordAfterMicPermission = true
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("voice_wakeword_consent_confirm"),
+                ) {
+                    Text("I Consent & Turn On")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showWakeWordConsentDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        )
+    }
 
     downloadDialogTarget?.let { target ->
         AlertDialog(
@@ -153,15 +225,6 @@ fun VoiceScreen(
                 }
             },
         )
-    }
-
-    val micPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        onPermissionChanged()
-        if (granted) {
-            onStartListening()
-        }
     }
 
     val primaryColor = MaterialTheme.colorScheme.primary
@@ -267,68 +330,96 @@ fun VoiceScreen(
                     }
 
                     Spacer(modifier = Modifier.height(18.dp))
-                    Row(
+                    val sttAvailable = state.isOnDeviceSttAvailable
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (voice.isListening) MaterialTheme.colorScheme.errorContainer
-                                    else MaterialTheme.colorScheme.primary
-                                )
-                                .border(
-                                    1.dp,
-                                    if (voice.isListening) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                    CircleShape,
-                                )
-                                .clickable {
-                                    if (voice.isListening) {
-                                        onStopListening()
-                                    } else {
-                                        val hasMic = ContextCompat.checkSelfPermission(
-                                            context,
-                                            Manifest.permission.RECORD_AUDIO,
-                                        ) == PackageManager.PERMISSION_GRANTED
-                                        if (hasMic) {
-                                            onStartListening()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            !sttAvailable -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                            voice.isListening -> MaterialTheme.colorScheme.errorContainer
+                                            else -> MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                    .border(
+                                        1.dp,
+                                        when {
+                                            !sttAvailable -> MaterialTheme.colorScheme.outline
+                                            voice.isListening -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.primary
+                                        },
+                                        CircleShape,
+                                    )
+                                    .clickable(enabled = sttAvailable) {
+                                        if (voice.isListening) {
+                                            onStopListening()
                                         } else {
-                                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            val hasMic = ContextCompat.checkSelfPermission(
+                                                context,
+                                                Manifest.permission.RECORD_AUDIO,
+                                            ) == PackageManager.PERMISSION_GRANTED
+                                            if (hasMic) {
+                                                onStartListening()
+                                            } else {
+                                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                            }
                                         }
                                     }
-                                }
-                                .testTag("voice_ptt_button"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (voice.isListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
-                                contentDescription = if (voice.isListening) "Stop listening" else "Push to talk",
-                                tint = if (voice.isListening) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onPrimary,
-                            )
-                        }
+                                    .testTag("voice_ptt_button"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (voice.isListening) Icons.Outlined.Stop else Icons.Outlined.Mic,
+                                    contentDescription = when {
+                                        !sttAvailable -> "Microphone not available on this device"
+                                        voice.isListening -> "Stop listening"
+                                        else -> "Push to talk"
+                                    },
+                                    tint = when {
+                                        !sttAvailable -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        voice.isListening -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onPrimary
+                                    },
+                                )
+                            }
 
-                        Button(
-                            onClick = { onSendTranscriptToChat(voice.lastTranscript) },
-                            enabled = !voice.isListening && voice.lastTranscript.isNotBlank(),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("voice_send_to_chat"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.GraphicEq,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
+                            Button(
+                                onClick = { onSendTranscriptToChat(voice.lastTranscript) },
+                                enabled = sttAvailable && !voice.isListening && voice.lastTranscript.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("voice_send_to_chat"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.GraphicEq,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Send to Chat")
+                            }
+                        }
+                        if (!sttAvailable) {
+                            Text(
+                                text = "Microphone not available on this device",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = CautionAmber,
+                                modifier = Modifier.testTag("voice_ptt_unavailable_label"),
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Send to Chat")
                         }
                     }
 
@@ -350,6 +441,34 @@ fun VoiceScreen(
                             Text(if (voice.isSpeaking) "Stop TTS" else "Speak Offline")
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Speech speed (Android TTS, Piper & Online TTS)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "${state.speechSpeedPercent}% (50%–200%)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("voice_speech_speed_label"),
+                        )
+                    }
+                    Slider(
+                        value = state.speechSpeedPercent.toFloat(),
+                        onValueChange = { onSetSpeechSpeedPercent(it.toInt()) },
+                        valueRange = 50f..200f,
+                        steps = 14,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_speech_speed_slider"),
+                    )
                 }
             }
 
@@ -518,6 +637,138 @@ fun VoiceScreen(
             }
 
             item {
+                val ttsCfg = state.onlineTtsConfig
+                var ttsEnabled by remember(ttsCfg.enabled) { mutableStateOf(ttsCfg.enabled) }
+                var ttsBaseUrl by remember(ttsCfg.baseUrl) { mutableStateOf(ttsCfg.baseUrl) }
+                var ttsModel by remember(ttsCfg.model) { mutableStateOf(ttsCfg.model) }
+                var ttsVoice by remember(ttsCfg.voice) { mutableStateOf(ttsCfg.voice) }
+                var ttsKeyInput by remember { mutableStateOf("") }
+                val maskedKey = remember(ttsCfg.hasApiKey) { getMaskedOnlineTtsKey() }
+
+                HairlineCard(highlighted = ttsCfg.isReady && !state.offlineOnly) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Online TTS (Opt-in · HTTPS)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Uses a separate API key stored in Android Keystore. Text is screened for secrets before leaving this device. Falls back to local voice if offline or blocked.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = ttsEnabled,
+                            onCheckedChange = { checked ->
+                                ttsEnabled = checked
+                                onSaveOnlineTtsConfig(checked, ttsBaseUrl, ttsModel, ttsVoice, null)
+                            },
+                            modifier = Modifier.testTag("voice_online_tts_switch"),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = ttsBaseUrl,
+                        onValueChange = { ttsBaseUrl = it },
+                        label = { Text("TTS HTTPS base URL") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_online_tts_url"),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = ttsModel,
+                        onValueChange = { ttsModel = it },
+                        label = { Text("TTS model (e.g. tts-1)") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_online_tts_model"),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Voice",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        OnlineTtsLimits.SUPPORTED_VOICES.forEach { v ->
+                            FilterChip(
+                                selected = ttsVoice == v,
+                                onClick = { ttsVoice = v },
+                                label = { Text(v) },
+                                modifier = Modifier.testTag("voice_online_tts_voice_$v"),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = ttsKeyInput,
+                        onValueChange = { ttsKeyInput = it },
+                        label = {
+                            Text(
+                                if (!maskedKey.isNullOrBlank()) {
+                                    "Online TTS API key (saved: $maskedKey)"
+                                } else {
+                                    "Online TTS API key (encrypted)"
+                                }
+                            )
+                        },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("voice_online_tts_key"),
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            enabled = ttsBaseUrl.startsWith("https://") && ttsModel.isNotBlank(),
+                            onClick = {
+                                onSaveOnlineTtsConfig(
+                                    ttsEnabled,
+                                    ttsBaseUrl,
+                                    ttsModel,
+                                    ttsVoice,
+                                    ttsKeyInput.takeIf { it.isNotBlank() },
+                                )
+                                ttsKeyInput = ""
+                            },
+                            modifier = Modifier.testTag("voice_online_tts_save"),
+                        ) {
+                            Text("Save TTS settings")
+                        }
+                        if (ttsCfg.hasApiKey) {
+                            OutlinedButton(
+                                onClick = {
+                                    ttsEnabled = false
+                                    ttsKeyInput = ""
+                                    onDeleteOnlineTtsKey()
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error,
+                                ),
+                                modifier = Modifier.testTag("voice_online_tts_delete_key"),
+                            ) {
+                                Text("Delete key")
+                            }
+                        }
+                    }
+                }
+            }
+
+            item {
                 HairlineCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -531,15 +782,21 @@ fun VoiceScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Requires custom native Sherpa-ONNX KWS integration (not active in v1). Use Push-to-Talk.",
+                                text = state.wakeWordStatusNote,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Switch(
-                            checked = false,
-                            onCheckedChange = { onWakeWordClick() },
+                            checked = state.wakeWordEnabled,
+                            onCheckedChange = { checked ->
+                                if (checked) {
+                                    showWakeWordConsentDialog = true
+                                } else {
+                                    onSetWakeWordEnabled(false)
+                                }
+                            },
                             modifier = Modifier.testTag("voice_wakeword_switch"),
                         )
                     }

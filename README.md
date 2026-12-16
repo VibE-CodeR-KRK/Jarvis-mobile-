@@ -64,7 +64,7 @@ Primary reference device: **Xiaomi Mi 10T (Snapdragon 865, 8 GB physical LPDDR5 
 | **Core Architecture & Telemetry** | **Implemented** | `JarvisApplication`, `MemoryPressureObserver` (`onTrimMemory`), live `HardwareTelemetryProvider` (`ActivityManager.MemoryInfo` physical RAM only, `PowerManager` thermal status, `BatteryManager` temperature, `StatFs`), `allowBackup="false"`, backup exclusions. |
 | **Model Storage & Verified Downloads** | **Implemented** | App-private `filesDir/models/`, `ResumableModelDownloader` (`OkHttp` HTTP `Range` resume, HTTPS-only + redirect-downgrade protection, GGUF header/architecture validation, exact byte + SHA-256 verification), `ModelDownloadService` (`dataSync`), SAF `OpenDocument` `.gguf` import (in **Advanced**), `StatFs` 1 GiB safety margin preflight, resumable cancellation fix. |
 | **Local Chat & Room Persistence** | **Implemented** | Room v3 (`jarvis_local.db`, exported schemas `2.json` & `3.json`, `MIGRATION_1_2`, `MIGRATION_2_3`) with FTS4 search, multi-turn history trimming (`ChatHistory`), 1024-token reply limit with `"continue"` hint, saved source attribution, individual thread deletion, and full local wipe. |
-| **Offline Voice (STT / TTS)** | **Implemented (OS-dependent)** | Runtime `RECORD_AUDIO`, Android 12+ `SpeechRecognizer.createOnDeviceSpeechRecognizer`, and offline-only `TextToSpeech` (`!isNetworkConnectionRequired`). Cloud STT fallback is blocked. Wake-word detection is not bundled. |
+| **Offline Voice (STT / TTS)** | **Implemented (OS-dependent)** | Runtime `RECORD_AUDIO`, Android 12+ `SpeechRecognizer.createOnDeviceSpeechRecognizer`, and offline-only `TextToSpeech` (`!isNetworkConnectionRequired`). Cloud STT fallback is blocked. **Note:** On-device SpeechRecognizer is unavailable on the target device (Xiaomi Mi 10T / Android 12 MIUI), so local microphone transcription is disabled with a clear notice. Wake-word detection is not bundled. |
 | **`llama.cpp` Native Runtime** | **Implemented (NDK build required)** | Kotlin + JNI + CMake (`app/src/main/cpp/llama_jni.cpp`, `CMakeLists.txt`) targeting `ggml-org/llama.cpp` at tag `b5400`. Native ARM64 APK packages `libjarvis_llama.so` + `libc++_shared.so`. When absent, PALM reports it honestly with zero simulated fallback. |
 | **Advanced Diagnostics & Tuning** | **Implemented (`Settings → Advanced`)** | Context window size (`n_ctx`), KV cache quantization, local `.gguf` import, custom HTTPS + SHA-256 URL download, System Monitor, Permissions & Battery, and read-only Audit Log. |
 | **Light & Dark Themes + Adaptive Icon** | **Implemented** | Deep charcoal/navy foundation (`#0B1117` / `#111822` / `#16202C`) with restrained teal-green accent (`#2DB5A3` dark / `#0F766E` light), matching light palette, custom palm-and-AI-core adaptive launcher icon and 5-density mipmaps. |
@@ -161,6 +161,14 @@ base64 -w0 debug.keystore      # on macOS: base64 -i debug.keystore
 - Downloads enforce HTTPS-only URLs, block HTTP downgrade redirects, stage into `.part` files, and verify GGUF headers, exact byte size, and SHA-256 checksums before promotion.
 - Zero `BIND_ACCESSIBILITY_SERVICE` or broad storage permissions. Screen capture is removed from the main UI flow.
 - No conversations, files, or personal data are sent when downloading a model.
+
+---
+
+## Known Limitations
+
+- **On-device speech recognition unavailable on Xiaomi Mi 10T (Android 12 MIUI):** Android's `SpeechRecognizer.createOnDeviceSpeechRecognizer` is not available on this device/ROM, and PALM intentionally blocks cloud STT fallback. On the **Voice** screen, the microphone button is disabled and shows **"Microphone not available on this device"**. Opt-in wake-word listening likewise stops immediately on devices without on-device recognition.
+- **Online features are opt-in:** API-key chat, web search, image generation, and Online TTS require user configuration and HTTPS; Offline-Only Mode defaults to `true`.
+- **No bundled `llama.cpp` native library in standard JVM/debug builds:** Building with `-PenableNativeLlama=true` and Android NDK `r27c` is required for on-device GGUF inference.
 
 ---
 

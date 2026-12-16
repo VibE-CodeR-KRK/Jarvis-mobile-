@@ -403,6 +403,17 @@ class MemoryRepository(
         const val PREF_LAST_LOADED_MODEL_ID = "last_loaded_model_id"
         const val PREF_VISION_MMPROJ_PATH = "vision_mmproj_path"
         const val PREF_VISION_MMPROJ_NAME = "vision_mmproj_name"
+        const val PREF_PERSONA_PRESET = "persona_preset"
+        const val PREF_CUSTOM_SYSTEM_INSTRUCTIONS = "custom_system_instructions"
+        const val PREF_ONLINE_PROVIDERS_JSON = "online_providers_json"
+        const val PREF_ONLINE_ACTIVE_PROVIDER_ID = "online_active_provider_id"
+        const val PREF_IMAGE_GEN_BASE_URL = "image_gen_base_url"
+        const val PREF_IMAGE_GEN_MODEL = "image_gen_model"
+        const val PREF_SPEECH_SPEED_PERCENT = "speech_speed_percent"
+        const val PREF_ONLINE_TTS_ENABLED = "online_tts_enabled"
+        const val PREF_ONLINE_TTS_BASE_URL = "online_tts_base_url"
+        const val PREF_ONLINE_TTS_MODEL = "online_tts_model"
+        const val PREF_ONLINE_TTS_VOICE = "online_tts_voice"
 
         val STARTER_MEMORY_IDS = setOf("mem-device-policy", "mem-offline-policy")
 

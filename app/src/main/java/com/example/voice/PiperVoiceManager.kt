@@ -31,6 +31,7 @@ interface PiperTtsEngine {
         voiceDir: File,
         spec: PiperVoiceSpec,
         text: String,
+        speedPercent: Int = 100,
     ): PiperSpeakResult
 }
 
@@ -55,6 +56,7 @@ class ReflectiveSherpaOnnxTtsEngine : PiperTtsEngine {
         voiceDir: File,
         spec: PiperVoiceSpec,
         text: String,
+        speedPercent: Int,
     ): PiperSpeakResult = withContext(Dispatchers.IO) {
         if (!isRuntimeBundled()) {
             return@withContext PiperSpeakResult.FallbackToSystemTts(
@@ -78,11 +80,16 @@ class ReflectiveSherpaOnnxTtsEngine : PiperTtsEngine {
             val ttsConfigClass = Class.forName("com.k2fsa.sherpa.onnx.OfflineTtsConfig")
             val offlineTtsClass = Class.forName("com.k2fsa.sherpa.onnx.OfflineTts")
 
+            val clampedPercent = PiperVoiceSpeedMath.clampPercent(speedPercent)
+            val speedFactor = PiperVoiceSpeedMath.percentToSpeedFactor(clampedPercent)
+            val lengthScale = PiperVoiceSpeedMath.percentToLengthScale(clampedPercent)
+
             val dataDirPath = File(voiceDir, "espeak-ng-data").takeIf { it.isDirectory }?.absolutePath.orEmpty()
             val vitsCfg = vitsConfigClass.getDeclaredConstructor().newInstance()
             setField(vitsCfg, "model", modelFile.absolutePath)
             setField(vitsCfg, "tokens", tokensFile.absolutePath)
             setField(vitsCfg, "dataDir", dataDirPath)
+            runCatching { setField(vitsCfg, "lengthScale", lengthScale) }
 
             val modelCfg = modelConfigClass.getDeclaredConstructor().newInstance()
             setField(modelCfg, "vits", vitsCfg)
@@ -102,7 +109,7 @@ class ReflectiveSherpaOnnxTtsEngine : PiperTtsEngine {
                 Int::class.javaPrimitiveType,
                 Float::class.javaPrimitiveType,
             )
-            val generated = generateMethod.invoke(ttsInstance, text, 0, 1.0f)
+            val generated = generateMethod.invoke(ttsInstance, text, 0, speedFactor)
                 ?: return@withContext PiperSpeakResult.FallbackToSystemTts("Piper returned empty audio — using Android TTS.")
 
             val samples = generated.javaClass.getMethod("getSamples").invoke(generated) as? FloatArray
@@ -356,6 +363,7 @@ class PiperVoiceManager(
         activeModelRamMb: Int,
         availablePhysicalRamMb: Int,
         maxModelRamMb: Int,
+        speedPercent: Int = 100,
     ): PiperSpeakResult {
         val spec = _voices.value.firstOrNull { it.id == voiceId }
             ?: return PiperSpeakResult.FallbackToSystemTts("Selected Piper voice not found — using Android TTS.")
@@ -371,7 +379,12 @@ class PiperVoiceManager(
         if (ramCheck is PiperRamCheckResult.Blocked) {
             return PiperSpeakResult.FallbackToSystemTts(ramCheck.reason)
         }
-        val result = engine.speakOnceAndRelease(getVoiceDir(spec.id), spec, text)
+        val result = engine.speakOnceAndRelease(
+            getVoiceDir(spec.id),
+            spec,
+            text,
+            PiperVoiceSpeedMath.clampPercent(speedPercent),
+        )
         if (result is PiperSpeakResult.Spoken) {
             updateVoice(spec.id) { it.copy(measuredPeakRamMb = result.measuredPeakRamMb) }
         }
@@ -413,4 +426,15 @@ class PiperVoiceManager(
     companion object {
         const val MAX_VOICE_ARCHIVE_BYTES = 200L * 1024L * 1024L
     }
+}
+
+object PiperVoiceSpeedMath {
+    const val MIN_PERCENT = 50
+    const val MAX_PERCENT = 200
+
+    fun clampPercent(percent: Int): Int = percent.coerceIn(MIN_PERCENT, MAX_PERCENT)
+
+    fun percentToSpeedFactor(percent: Int): Float = clampPercent(percent) / 100f
+
+    fun percentToLengthScale(percent: Int): Float = 100f / clampPercent(percent)
 }
