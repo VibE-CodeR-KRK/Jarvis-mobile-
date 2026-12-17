@@ -13,7 +13,7 @@ object LiveClockHelper {
     )
 
     private val PURE_TIME_OR_DATE_REGEX = Regex(
-        pattern = "^(?:hey\\s+|hi\\s+|please\\s+)?(?:what(?:'?s|\\s+is)|tell\\s+me|give\\s+me|show\\s+me)?\\s*(?:the\\s+|today'?s?\\s+|current\\s+|exact\\s+)*(?:date\\s+and\\s+time|time\\s+and\\s+date|date|time|day\\s+(?:is\\s+it|of\\s+the\\s+week))\\b.*$",
+        pattern = "^(?:hey\\s+|hi\\s+|please\\s+)?(?:(?:what(?:'?s|\\s+is)?|tell\\s+me|give\\s+me|show\\s+me)\\s+)?(?:the\\s+|today'?s?\\s+|current\\s+|exact\\s+)*(?:date\\s+and\\s+time|time\\s+and\\s+date|date|time|day\\s+(?:is\\s+it|of\\s+the\\s+week))\\b.*$",
         option = RegexOption.IGNORE_CASE,
     )
 

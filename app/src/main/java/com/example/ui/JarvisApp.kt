@@ -186,7 +186,6 @@ fun JarvisApp(
                         onSendPrompt = viewModel::sendPrompt,
                         onStopGeneration = viewModel::stopGeneration,
                         onToggleMemoryInjection = viewModel::toggleMemoryInjection,
-                        onSetUseWebSearchForNextMessage = viewModel::setUseWebSearchForNextMessage,
                         onOpenMemory = { navController.navigate(JarvisRoutes.MEMORY) },
                         onAttachDocument = viewModel::attachDocument,
                         onAttachImageForOcr = viewModel::attachImageForOcr,

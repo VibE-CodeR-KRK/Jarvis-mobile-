@@ -40,7 +40,6 @@ import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
-import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -123,7 +122,6 @@ fun ChatScreen(
     onSendPrompt: (String) -> Unit,
     onStopGeneration: () -> Unit,
     onToggleMemoryInjection: () -> Unit,
-    onSetUseWebSearchForNextMessage: (Boolean) -> Unit,
     onOpenMemory: () -> Unit,
     onAttachDocument: (Uri) -> Unit,
     onAttachImageForOcr: (Uri) -> Unit,
@@ -161,7 +159,6 @@ fun ChatScreen(
     var offlineConfirmTarget by remember { mutableStateOf<LocalModelSpec?>(null) }
     var inspectedAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
     var showChatFilesDialog by rememberSaveable { mutableStateOf(false) }
-    var showWebSearchConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var showOnlineConsentDialog by rememberSaveable { mutableStateOf(false) }
     var pendingOnlinePromptAfterConsent by rememberSaveable { mutableStateOf<String?>(null) }
     var showSaveChatPdfMenu by rememberSaveable { mutableStateOf(false) }
@@ -399,46 +396,6 @@ fun ChatScreen(
         )
     }
 
-    if (showWebSearchConfirmDialog) {
-        AlertDialog(
-            onDismissRequest = { showWebSearchConfirmDialog = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Search the web once?") },
-            text = {
-                Text(
-                    text = buildString {
-                        append("Only the question you type for your next message will be sent over HTTPS to DuckDuckGo or Google News.\n\n")
-                        append("Your saved memories, chat history, and attached files stay on this phone.")
-                        if (state.offlineOnly) {
-                            append("\n\nOffline mode stays on after this lookup.")
-                        }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showWebSearchConfirmDialog = false
-                        onSetUseWebSearchForNextMessage(true)
-                    },
-                    modifier = Modifier.testTag("chat_web_search_confirm_allow"),
-                ) {
-                    Text("Allow once")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showWebSearchConfirmDialog = false },
-                    modifier = Modifier.testTag("chat_web_search_confirm_cancel"),
-                ) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
-
     inspectedAttachment?.let { att ->
         AttachmentInfoDialog(
             attachment = att,
@@ -657,8 +614,6 @@ fun ChatScreen(
                 onShowSaveChatPdfMenuChange = { showSaveChatPdfMenu = it },
                 onToggleMemoryInjection = onToggleMemoryInjection,
                 onOpenMemory = onOpenMemory,
-                onSetUseWebSearchForNextMessage = onSetUseWebSearchForNextMessage,
-                onShowWebSearchConfirm = { showWebSearchConfirmDialog = true },
                 onSetRouteChatOnline = onSetRouteChatOnline,
                 onRequestOnlineConsent = {
                     pendingOnlinePromptAfterConsent = null

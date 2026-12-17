@@ -215,7 +215,6 @@ internal fun ChatComposerBar(
                         state.routeChatOnline && state.onlineConfig.isReadyForChat ->
                             "Ask ${state.onlineConfig.chatModel} online..."
                         state.activeModel == null -> "Choose a model first..."
-                        state.useWebSearchForNextMessage -> "Ask a question to search the web..."
                         pendingAttachments.isNotEmpty() -> "Ask about attached file..."
                         else -> "Ask PALM..."
                     },

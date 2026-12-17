@@ -318,6 +318,7 @@ object OnlineDisclosureFormatter {
         systemInstructions: String = "",
         webSearchContextText: String = "",
         webSearchAvailable: Boolean = false,
+        currentDateTimeLabel: String = com.example.search.LiveClockHelper.formatLocalDateTimePromptLabel(),
     ): OnlineChatPayload {
         val messages = mutableListOf<OnlineChatMessage>()
         if (systemInstructions.isNotBlank() && !SensitiveDataGuard.containsSensitiveData(systemInstructions)) {
@@ -327,6 +328,7 @@ object OnlineDisclosureFormatter {
             )
         }
         val includedMem = includeMemoriesApproved && approvedMemoryLines.isNotEmpty()
+        var addedMemories = false
         if (includedMem) {
             val memText = buildString {
                 append("The user explicitly approved sharing these saved notes as context:\n")
@@ -343,7 +345,15 @@ object OnlineDisclosureFormatter {
             }.trim()
             if (memText.contains("\n- ")) {
                 messages += OnlineChatMessage(role = "system", content = memText)
+                addedMemories = true
             }
+        }
+        val cleanDateTime = currentDateTimeLabel.trim()
+        if (cleanDateTime.isNotEmpty()) {
+            messages += OnlineChatMessage(
+                role = "system",
+                content = "Current date and time on this phone: $cleanDateTime."
+            )
         }
 
         if (webSearchContextText.isNotBlank()) {
@@ -387,7 +397,7 @@ object OnlineDisclosureFormatter {
             model = model.trim(),
             messages = messages,
             sentTurnCount = sentTurns,
-            includedMemories = messages.any { it.role == "system" },
+            includedMemories = addedMemories,
         )
     }
 }

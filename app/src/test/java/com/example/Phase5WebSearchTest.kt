@@ -8,6 +8,7 @@ import com.example.search.WebSearchClient
 import com.example.search.WebSearchLimits
 import com.example.search.WebSearchOutcome
 import com.example.search.WebSearchResult
+import com.example.search.WebSearchTriggers
 import com.example.ui.JarvisUiState
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.test.runTest
@@ -280,6 +281,18 @@ class Phase5WebSearchTest {
 
         assertNotNull(com.example.search.LiveClockHelper.tryAnswerDateTime("what is the time in India rn", nowMs = cal.timeInMillis))
         assertNotNull(com.example.search.LiveClockHelper.tryAnswerDateTime("whats todays date", nowMs = cal.timeInMillis))
+        val bareTime = com.example.search.LiveClockHelper.tryAnswerDateTime("what time is it", nowMs = cal.timeInMillis)
+        assertNotNull(bareTime)
+        assertEquals("Device clock (exact live time · no web search needed)", bareTime!!.sourceNote)
+        val bareDay = com.example.search.LiveClockHelper.tryAnswerDateTime(
+            rawPrompt = "what day is it",
+            nowMs = cal.timeInMillis,
+            defaultTimeZone = java.util.TimeZone.getTimeZone("UTC"),
+        )
+        assertNotNull(bareDay)
+        assertTrue(bareDay!!.text.contains("Tuesday, 15 December 2026"))
+        assertEquals("Device clock (exact live time · no web search needed)", bareDay.sourceNote)
+        assertNotNull(com.example.search.LiveClockHelper.tryAnswerDateTime("what date is it", nowMs = cal.timeInMillis))
 
         // Regression tests from device screenshots: never hijack news/AI questions!
         assertNull(
@@ -352,8 +365,95 @@ class Phase5WebSearchTest {
         )
         assertTrue(state.offlineOnly)
         assertFalse(state.webSearchEnabled)
-        assertFalse(state.useWebSearchForNextMessage)
         assertFalse(state.isSearchingWeb)
         assertEquals("web_search_enabled", MemoryRepository.PREF_WEB_SEARCH_ENABLED)
+    }
+
+    @Test
+    fun onlineClockShortcut_answersBareClockQuestionsAndSkipsWhenFilesAttached() {
+        val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            set(2026, java.util.Calendar.DECEMBER, 15, 10, 47, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val timeAns = com.example.ui.OnlineChatCoordinator.tryAnswerDeviceClock(
+            prompt = "what time is it?",
+            hasPendingAttachments = false,
+            nowMs = cal.timeInMillis,
+        )
+        assertNotNull(timeAns)
+        assertEquals("Device clock (exact live time · no web search needed)", timeAns!!.sourceNote)
+
+        val dayAns = com.example.ui.OnlineChatCoordinator.tryAnswerDeviceClock(
+            prompt = "what day is it",
+            hasPendingAttachments = false,
+            nowMs = cal.timeInMillis,
+        )
+        assertNotNull(dayAns)
+        assertEquals("Device clock (exact live time · no web search needed)", dayAns!!.sourceNote)
+
+        assertNull(
+            com.example.ui.OnlineChatCoordinator.tryAnswerDeviceClock(
+                prompt = "what date is it",
+                hasPendingAttachments = true,
+                nowMs = cal.timeInMillis,
+            )
+        )
+    }
+
+    @Test
+    fun autoWebSearchRule_blocksTimeQuestionsAndGatesNvidiaPriceBySettingsAndOfflineMode() {
+        val timePrompts = listOf("what is the time", "what time is it", "what day is it", "what is the time right now")
+        for (prompt in timePrompts) {
+            assertFalse("Time question must not need web search: $prompt", WebSearchTriggers.needsCurrentInfo(prompt))
+            assertFalse(
+                "shouldSearchWebOnline must stay false for: $prompt",
+                com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
+                    prompt = prompt,
+                    webSearchEnabled = true,
+                    offlineOnly = false,
+                    isSummaryRequest = false,
+                    providerSupportsWebSearch = true,
+                ),
+            )
+        }
+
+        val pricePrompt = "latest nvidia share price"
+        assertTrue(WebSearchTriggers.needsCurrentInfo(pricePrompt))
+        assertTrue(
+            com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
+                prompt = pricePrompt,
+                webSearchEnabled = true,
+                offlineOnly = false,
+                isSummaryRequest = false,
+                providerSupportsWebSearch = true,
+            )
+        )
+        assertFalse(
+            com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
+                prompt = pricePrompt,
+                webSearchEnabled = false,
+                offlineOnly = false,
+                isSummaryRequest = false,
+                providerSupportsWebSearch = true,
+            )
+        )
+        assertFalse(
+            com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
+                prompt = pricePrompt,
+                webSearchEnabled = true,
+                offlineOnly = true,
+                isSummaryRequest = false,
+                providerSupportsWebSearch = true,
+            )
+        )
+        assertFalse(
+            com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
+                prompt = pricePrompt,
+                webSearchEnabled = false,
+                offlineOnly = true,
+                isSummaryRequest = false,
+                providerSupportsWebSearch = true,
+            )
+        )
     }
 }

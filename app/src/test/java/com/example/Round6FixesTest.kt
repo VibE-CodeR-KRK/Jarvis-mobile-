@@ -196,7 +196,6 @@ class Round6FixesTest {
         val shouldSearch = OnlineChatCoordinator.shouldSearchWebOnline(
             prompt = prompt,
             webSearchEnabled = true,
-            useWebSearchForNextMessage = false,
             offlineOnly = false,
             isSummaryRequest = false,
             providerSupportsWebSearch = true,
@@ -207,7 +206,6 @@ class Round6FixesTest {
 
         val webSearchAvailable = OnlineChatCoordinator.isWebSearchAvailableForPrompt(
             webSearchEnabled = true,
-            useWebSearchForNextMessage = false,
             providerSupportsWebSearch = true,
         )
         assertTrue(webSearchAvailable)
@@ -271,11 +269,10 @@ class Round6FixesTest {
     @Test
     fun fix4_providerWithoutWebSearch_blocksSearchEvenWithGlobalChipOn_andRestoresWhenEnabled() {
         val searchCalls = AtomicInteger(0)
-        fun fakeSend(provider: AiProviderConfig, prompt: String, globalChip: Boolean, nextMsgChip: Boolean): WebSearchOutcome? {
+        fun fakeSend(provider: AiProviderConfig, prompt: String, globalChip: Boolean): WebSearchOutcome? {
             val shouldSearch = OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = prompt,
                 webSearchEnabled = globalChip,
-                useWebSearchForNextMessage = nextMsgChip,
                 offlineOnly = false,
                 isSummaryRequest = false,
                 providerSupportsWebSearch = provider.supportsWebSearch,
@@ -298,24 +295,21 @@ class Round6FixesTest {
             supportsWebSearch = false,
         )
         val prompt = "latest weather in Mumbai today"
-        fakeSend(disabledProvider, prompt, globalChip = true, nextMsgChip = false)
-        fakeSend(disabledProvider, prompt, globalChip = true, nextMsgChip = true)
+        fakeSend(disabledProvider, prompt, globalChip = true)
         assertEquals("No search may run when provider supportsWebSearch is false", 0, searchCalls.get())
         assertFalse(
             OnlineChatCoordinator.isWebSearchAvailableForPrompt(
                 webSearchEnabled = true,
-                useWebSearchForNextMessage = true,
                 providerSupportsWebSearch = disabledProvider.supportsWebSearch,
             ),
         )
 
         val enabledProvider = disabledProvider.copy(supportsWebSearch = true)
-        fakeSend(enabledProvider, prompt, globalChip = true, nextMsgChip = false)
+        fakeSend(enabledProvider, prompt, globalChip = true)
         assertEquals("Turning supportsWebSearch back on must restore search", 1, searchCalls.get())
         assertTrue(
             OnlineChatCoordinator.isWebSearchAvailableForPrompt(
                 webSearchEnabled = true,
-                useWebSearchForNextMessage = false,
                 providerSupportsWebSearch = enabledProvider.supportsWebSearch,
             ),
         )

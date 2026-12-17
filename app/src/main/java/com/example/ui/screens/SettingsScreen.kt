@@ -163,9 +163,9 @@ fun SettingsScreen(
                 ToggleRow(
                     title = "Web search (opt-in)",
                     subtitle = if (state.offlineOnly) {
-                        "Off by default. Offline mode still asks before every lookup."
+                        "Off by default. Offline mode blocks all lookups."
                     } else {
-                        "Off by default. Sends only the question you tap Web for over HTTPS — never memories, chats, or files."
+                        "Off by default. PALM searches only when a question needs current information. Sends just that question over HTTPS, never memories, chats, or files."
                     },
                     checked = state.webSearchEnabled,
                     onCheckedChange = onSetWebSearchEnabled,

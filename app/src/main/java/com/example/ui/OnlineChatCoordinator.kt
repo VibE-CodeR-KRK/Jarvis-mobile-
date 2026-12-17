@@ -3,6 +3,7 @@ package com.example.ui
 import com.example.memory.SensitiveDataGuard
 import com.example.online.AiProviderConfig
 import com.example.online.OnlineChatOutcome
+import com.example.search.LiveClockHelper
 import com.example.search.WebSearchPromptContext
 import com.example.search.WebSearchTriggers
 
@@ -65,34 +66,28 @@ object OnlineChatCoordinator {
         return OnlineSendGate.Allowed
     }
 
+    fun tryAnswerDeviceClock(
+        prompt: String,
+        hasPendingAttachments: Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): LiveClockHelper.DirectClockAnswer? {
+        if (hasPendingAttachments) return null
+        return LiveClockHelper.tryAnswerDateTime(prompt, nowMs = nowMs)
+    }
+
     fun shouldSearchWebOnline(
         prompt: String,
         webSearchEnabled: Boolean,
-        useWebSearchForNextMessage: Boolean,
         offlineOnly: Boolean,
         isSummaryRequest: Boolean,
         providerSupportsWebSearch: Boolean = true,
     ): Boolean {
-        if (isSummaryRequest) return false
+        if (!webSearchEnabled) return false
         if (offlineOnly) return false
         if (!providerSupportsWebSearch) return false
+        if (isSummaryRequest) return false
         if (WebSearchTriggers.isPersonalOrChatMeta(prompt)) return false
-        if (useWebSearchForNextMessage) return true
-        if (webSearchEnabled && WebSearchTriggers.needsCurrentInfo(prompt)) return true
-        return false
-    }
-
-    /**
-     * Web search must never run when the chat is in offline mode (`offlineOnly` or local model chat).
-     */
-    fun shouldSearchWebLocal(
-        offlineOnly: Boolean,
-        routeChatOnline: Boolean,
-        useWebSearchForNextMessage: Boolean,
-        isSummaryRequest: Boolean,
-    ): Boolean {
-        if (offlineOnly || !routeChatOnline || isSummaryRequest) return false
-        return useWebSearchForNextMessage
+        return WebSearchTriggers.needsCurrentInfo(prompt)
     }
 
     /**
@@ -109,10 +104,9 @@ object OnlineChatCoordinator {
 
     fun isWebSearchAvailableForPrompt(
         webSearchEnabled: Boolean,
-        useWebSearchForNextMessage: Boolean,
         providerSupportsWebSearch: Boolean,
         offlineOnly: Boolean = false,
-    ): Boolean = !offlineOnly && (webSearchEnabled || useWebSearchForNextMessage) && providerSupportsWebSearch
+    ): Boolean = !offlineOnly && webSearchEnabled && providerSupportsWebSearch
 
     fun formatWebSearchContext(webSearchContext: WebSearchPromptContext?): String {
         if (webSearchContext == null || webSearchContext.results.isEmpty()) return ""

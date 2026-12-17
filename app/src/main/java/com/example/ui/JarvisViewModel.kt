@@ -320,7 +320,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             metricsTimeline = slice.metricsTimeline,
             offlineOnly = offlineOnly,
             webSearchEnabled = webSearchEnabled,
-            useWebSearchForNextMessage = slice.useWebSearchForNextMessage,
             isSearchingWeb = slice.isSearchingWeb,
             autoUnloadMinutes = autoUnloadMinutes,
             contextWindow = contextWindow,
@@ -517,17 +516,17 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             ""
         }
-        val shouldSearchWeb = OnlineChatCoordinator.shouldSearchWebLocal(
+        val shouldSearchWeb = OnlineChatCoordinator.shouldSearchWebOnline(
+            prompt = prompt,
+            webSearchEnabled = state.webSearchEnabled,
             offlineOnly = state.offlineOnly,
-            routeChatOnline = routeOnlineNow,
-            useWebSearchForNextMessage = state.useWebSearchForNextMessage,
             isSummaryRequest = summaryPlanHintCheck(prompt),
+            providerSupportsWebSearch = true,
         )
-        if (sentAttachmentIds.isNotEmpty() || state.useWebSearchForNextMessage || routeOnlineNow) {
+        if (sentAttachmentIds.isNotEmpty() || routeOnlineNow) {
             uiSlice.update {
                 it.copy(
                     pendingAttachmentIds = it.pendingAttachmentIds - sentAttachmentIds,
-                    useWebSearchForNextMessage = false,
                     isOnlineGenerating = if (routeOnlineNow) true else it.isOnlineGenerating,
                     pendingFallbackOffer = if (routeOnlineNow) null else it.pendingFallbackOffer,
                 )
@@ -670,20 +669,42 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         return@launch
                     }
 
+                    val directClockAnswer = OnlineChatCoordinator.tryAnswerDeviceClock(
+                        prompt = prompt,
+                        hasPendingAttachments = pendingAttachments.isNotEmpty(),
+                    )
+                    if (directClockAnswer != null) {
+                        memoryRepository.appendMessage(
+                            conversationId = convId,
+                            role = "ASSISTANT",
+                            content = directClockAnswer.text,
+                            modelName = "PALM Live Clock",
+                            backendName = activeModel?.compatibleBackend?.displayName ?: "LOCAL_CLOCK",
+                            tokensPerSec = 0f,
+                            ttftMs = 0,
+                            tokenCount = 0,
+                            isSimulatedRuntime = false,
+                            sourceNote = directClockAnswer.sourceNote,
+                        )
+                        if (generationJob === currentJob) {
+                            generationJob = null
+                            streamingSlice.value = StreamingSlice()
+                        }
+                        return@launch
+                    }
+
                     val providerSupportsWebSearch = state.providers
                         .firstOrNull { it.id == state.activeProviderId }
                         ?.supportsWebSearch ?: true
                     val shouldSearchWeb = OnlineChatCoordinator.shouldSearchWebOnline(
                         prompt = prompt,
                         webSearchEnabled = state.webSearchEnabled,
-                        useWebSearchForNextMessage = state.useWebSearchForNextMessage,
                         offlineOnly = state.offlineOnly,
                         isSummaryRequest = summaryPlanHintCheck(prompt),
                         providerSupportsWebSearch = providerSupportsWebSearch,
                     )
                     val webSearchAvailable = OnlineChatCoordinator.isWebSearchAvailableForPrompt(
                         webSearchEnabled = state.webSearchEnabled,
-                        useWebSearchForNextMessage = state.useWebSearchForNextMessage,
                         providerSupportsWebSearch = providerSupportsWebSearch,
                         offlineOnly = state.offlineOnly,
                     )
@@ -993,7 +1014,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
-            val webSearchContext = if (shouldSearchWeb && !state.offlineOnly && routeOnlineNow && summaryPlan == null && !shouldExplainNoVision) {
+            val webSearchContext = if (shouldSearchWeb && !state.offlineOnly && summaryPlan == null && !shouldExplainNoVision) {
                 uiSlice.update { it.copy(isSearchingWeb = true) }
                 streamingSlice.value = StreamingSlice(streamingResponse = "Searching the web...", streamingTps = 0f)
                 try {
@@ -1032,7 +1053,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     else -> null
                 },
                 attachmentContext?.sourcesSummary?.takeIf { it.isNotBlank() },
-                webSearchContext?.sourcesSummary?.takeIf { it.isNotBlank() },
+                webSearchContext?.takeIf { it.results.isNotEmpty() }?.let { ctx ->
+                    val summary = ctx.sourcesSummary.trim()
+                    if (summary.isNotBlank()) "web search used · $summary" else "web search used"
+                },
             ).joinToString(" · ")
 
             var assistantSaved = false
@@ -1882,29 +1906,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun setOfflineOnly(enabled: Boolean) = viewModelScope.launch {
         memoryRepository.setPreference(MemoryRepository.PREF_OFFLINE_ONLY, enabled.toString())
         if (enabled) {
-            uiSlice.update { it.copy(useWebSearchForNextMessage = false) }
             runCatching { modelStorageRepository.cancelAllActiveDownloads() }
         }
     }
 
     fun setWebSearchEnabled(enabled: Boolean) = viewModelScope.launch {
         memoryRepository.setPreference(MemoryRepository.PREF_WEB_SEARCH_ENABLED, enabled.toString())
-        if (!enabled) {
-            uiSlice.update { it.copy(useWebSearchForNextMessage = false) }
-        }
-    }
-
-    fun setUseWebSearchForNextMessage(enabled: Boolean) {
-        if (enabled && (uiState.value.offlineOnly || !uiSlice.value.routeChatOnline)) {
-            uiSlice.update {
-                it.copy(
-                    useWebSearchForNextMessage = false,
-                    runtimeNotice = "Web search stays off in offline mode. Switch to online mode first.",
-                )
-            }
-            return
-        }
-        uiSlice.update { it.copy(useWebSearchForNextMessage = enabled) }
     }
 
     // ---- Step 2: Online AI (OpenAI-compatible HTTPS API) ----
@@ -1987,10 +1994,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         uiSlice.update {
-            it.copy(
-                routeChatOnline = enabled,
-                useWebSearchForNextMessage = if (!enabled) false else it.useWebSearchForNextMessage,
-            )
+            it.copy(routeChatOnline = enabled)
         }
     }
 
@@ -2186,7 +2190,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         )
                         val webSearchAvailable = OnlineChatCoordinator.isWebSearchAvailableForPrompt(
                             webSearchEnabled = state.webSearchEnabled,
-                            useWebSearchForNextMessage = state.useWebSearchForNextMessage,
                             providerSupportsWebSearch = nextProv.supportsWebSearch,
                             offlineOnly = state.offlineOnly,
                         )

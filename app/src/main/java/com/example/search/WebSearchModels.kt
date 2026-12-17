@@ -67,6 +67,7 @@ object WebSearchTriggers {
         val cleaned = prompt.trim().lowercase()
         if (cleaned.length < 4) return false
         if (isPersonalOrChatMeta(cleaned)) return false
+        if (LiveClockHelper.tryAnswerDateTime(prompt) != null) return false
         return CURRENT_INFO_PATTERNS.any { it.containsMatchIn(cleaned) }
     }
 

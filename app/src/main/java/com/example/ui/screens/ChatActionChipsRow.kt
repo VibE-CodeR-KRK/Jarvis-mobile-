@@ -15,7 +15,6 @@ import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Share
@@ -51,8 +50,6 @@ internal fun ChatActionChipsRow(
     onShowSaveChatPdfMenuChange: (Boolean) -> Unit,
     onToggleMemoryInjection: () -> Unit,
     onOpenMemory: () -> Unit,
-    onSetUseWebSearchForNextMessage: (Boolean) -> Unit,
-    onShowWebSearchConfirm: () -> Unit,
     onSetRouteChatOnline: (Boolean) -> Unit,
     onRequestOnlineConsent: () -> Unit,
     onOpenPersonaDialog: () -> Unit,
@@ -97,42 +94,6 @@ internal fun ChatActionChipsRow(
             onClick = onOpenMemory,
             label = { Text("Manage") },
             modifier = Modifier.testTag("chat_open_memory_chip"),
-        )
-        val isChatOffline = state.offlineOnly || !state.routeChatOnline
-        FilterChip(
-            selected = !isChatOffline && state.useWebSearchForNextMessage,
-            enabled = !isChatOffline,
-            onClick = {
-                if (isChatOffline) return@FilterChip
-                if (state.useWebSearchForNextMessage) {
-                    onSetUseWebSearchForNextMessage(false)
-                } else if (!state.webSearchEnabled) {
-                    onShowWebSearchConfirm()
-                } else {
-                    onSetUseWebSearchForNextMessage(true)
-                }
-            },
-            label = {
-                Text(
-                    when {
-                        isChatOffline -> "Web off"
-                        state.useWebSearchForNextMessage -> "Web (next)"
-                        else -> "Web"
-                    }
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Outlined.Language,
-                    contentDescription = null,
-                    modifier = Modifier.size(ChatSpacing.ActionIconSize),
-                )
-            },
-            colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            ),
-            modifier = Modifier.testTag("chat_web_search_chip"),
         )
         if (state.onlineConfig.isReadyForChat) {
             FilterChip(

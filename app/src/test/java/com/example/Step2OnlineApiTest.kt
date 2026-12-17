@@ -130,7 +130,16 @@ class Step2OnlineApiTest {
         )
         assertFalse(withoutMem.includedMemories)
         assertEquals(OnlineApiLimits.MAX_RECENT_TURNS, withoutMem.sentTurnCount)
-        assertTrue(withoutMem.messages.none { it.role == "system" })
+        assertTrue(
+            withoutMem.messages.any {
+                it.role == "system" && it.content.startsWith("Current date and time on this phone:")
+            }
+        )
+        assertTrue(
+            withoutMem.messages.none {
+                it.role == "system" && !it.content.startsWith("Current date and time on this phone:")
+            }
+        )
         assertTrue(withoutMem.messages.none { it.content.contains("SuperSecretPassword123") })
         assertEquals("user", withoutMem.messages.last().role)
         assertEquals("Current question", withoutMem.messages.last().content)
@@ -187,7 +196,7 @@ class Step2OnlineApiTest {
         val decoded = OnlineJsonCodec.parse(encoded) as Map<*, *>
         assertEquals("gpt-4o-mini", decoded["model"])
         assertEquals(false, decoded["stream"])
-        assertEquals(3, (decoded["messages"] as List<*>).size)
+        assertEquals(4, (decoded["messages"] as List<*>).size)
 
         val okResp = """{"model":"gpt-4o-mini-2026","choices":[{"message":{"content":"Namaste!"}}],"usage":{"total_tokens":42}}"""
         val ok = OnlineApiClient.parseChatCompletionResponse(okResp, fallbackModel = "gpt-4o-mini")
@@ -268,6 +277,37 @@ class Step2OnlineApiTest {
             attachedFileText = "",
         )
         assertFalse(cleanPayload.messages.any { it.role == "system" && it.content.contains("Important project specification details") })
+    }
+
+    @Test
+    fun buildChatPayload_alwaysIncludesPhoneDateTimeSystemLine() {
+        val defaultPayload = OnlineDisclosureFormatter.buildChatPayload(
+            model = "gpt-4o-mini",
+            currentPrompt = "what day is it",
+            recentHistory = emptyList(),
+            approvedMemoryLines = emptyList(),
+            includeMemoriesApproved = false,
+        )
+        val phoneTimeLine = defaultPayload.messages.firstOrNull {
+            it.role == "system" && it.content.startsWith("Current date and time on this phone:")
+        }
+        assertNotNull(phoneTimeLine)
+        assertFalse(defaultPayload.includedMemories)
+
+        val fixedPayload = OnlineDisclosureFormatter.buildChatPayload(
+            model = "gpt-4o-mini",
+            currentPrompt = "Plan my weekend",
+            recentHistory = emptyList(),
+            approvedMemoryLines = emptyList(),
+            includeMemoriesApproved = false,
+            currentDateTimeLabel = "Wednesday, 16 Dec 2026, 09:30 IST (+05:30)",
+        )
+        assertTrue(
+            fixedPayload.messages.any {
+                it.role == "system" &&
+                    it.content == "Current date and time on this phone: Wednesday, 16 Dec 2026, 09:30 IST (+05:30)."
+            }
+        )
     }
 }
 
