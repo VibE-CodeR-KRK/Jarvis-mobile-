@@ -32,10 +32,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import com.example.pdf.InlineSpanKind
+import com.example.pdf.PdfMarkdownParser
 import com.example.search.WebSearchTriggers
 import com.example.ui.PendingFallbackOffer
 import com.example.ui.components.TelemetryPill
@@ -73,13 +83,46 @@ fun StreamingReplyCard(
             },
         )
         Spacer(modifier = Modifier.height(10.dp))
+        val displayStreamingText = streamingResponse.ifBlank {
+            if (isSearchingWeb) "Searching the web..." else "Thinking..."
+        }
+        val codeBackground = MaterialTheme.colorScheme.surfaceContainerHighest
+        val formattedStreamingText = remember(displayStreamingText, codeBackground) {
+            formatInlineMarkdownAnnotated(displayStreamingText, codeBackground)
+        }
         Text(
-            text = streamingResponse.ifBlank {
-                if (isSearchingWeb) "Searching the web..." else "Thinking..."
-            },
+            text = formattedStreamingText,
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurface,
         )
+    }
+}
+
+internal fun formatInlineMarkdownAnnotated(
+    rawText: String,
+    codeBackground: Color,
+): AnnotatedString {
+    val runs = PdfMarkdownParser.parseInlineMarkdownRuns(rawText)
+    return buildAnnotatedString {
+        for (run in runs) {
+            when (run.kind) {
+                InlineSpanKind.BOLD -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    append(run.text)
+                }
+                InlineSpanKind.ITALIC -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    append(run.text)
+                }
+                InlineSpanKind.CODE -> withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        background = codeBackground,
+                    )
+                ) {
+                    append(run.text)
+                }
+                InlineSpanKind.NORMAL -> append(run.text)
+            }
+        }
     }
 }
 

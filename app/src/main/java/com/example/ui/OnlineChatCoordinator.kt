@@ -198,6 +198,42 @@ object OnlineChatCoordinator {
         }
     }.trimEnd(' ', '·')
 
+    /**
+     * Formats [sourceNote] for the footer text line so raw HTTP/HTTPS URLs are never printed
+     * in monospace/body text; only clean domain names are shown (while keeping raw URLs inside
+     * [sourceNote] for tappable [SourceLinksRow] chips).
+     */
+    fun formatSourceFooterDisplay(sourceNote: String): String {
+        val trimmed = sourceNote.trim()
+        if (trimmed.isEmpty()) return ""
+        val urls = WebSearchTriggers.extractSafeHttpUrls(trimmed)
+        if (urls.isEmpty()) return trimmed
+
+        val withoutSourcesTail = trimmed
+            .replace(Regex("""\s*Sources:\s*(?:https?://\S+\s*)+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""https?://[^\s)\]>,"']+""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+            .trimEnd(' ', '·')
+
+        val domains = urls.mapNotNull { url ->
+            runCatching { java.net.URI(url).host?.removePrefix("www.")?.lowercase() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+        }.distinct()
+
+        val unmentionedDomains = domains.filterNot { domain ->
+            withoutSourcesTail.contains(domain, ignoreCase = true)
+        }
+        return when {
+            withoutSourcesTail.isEmpty() && domains.isNotEmpty() ->
+                "Sources: ${domains.joinToString(", ")}"
+            unmentionedDomains.isNotEmpty() ->
+                "$withoutSourcesTail · Sources: ${unmentionedDomains.joinToString(", ")}"
+            else -> withoutSourcesTail
+        }
+    }
+
     fun buildFallbackOffer(
         failedProviderId: String,
         failedProviderName: String,

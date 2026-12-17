@@ -54,6 +54,7 @@ import com.example.data.local.AttachmentEntity
 import com.example.data.local.MessageEntity
 import com.example.online.OnlineApiLimits
 import com.example.online.OnlineDisclosureFormatter
+import com.example.ui.OnlineChatCoordinator
 import com.example.ui.theme.CautionAmber
 import java.util.Locale
 
@@ -151,8 +152,12 @@ internal fun MessageItemRow(
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
+            val codeBackground = MaterialTheme.colorScheme.surfaceContainerHighest
+            val formattedContent = remember(message.content, codeBackground) {
+                formatInlineMarkdownAnnotated(message.content, codeBackground)
+            }
             Text(
-                text = message.content,
+                text = formattedContent,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
@@ -166,9 +171,12 @@ internal fun MessageItemRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (message.sourceNote.isNotBlank()) {
+                val footerText = remember(message.sourceNote) {
+                    OnlineChatCoordinator.formatSourceFooterDisplay(message.sourceNote)
+                }
+                if (footerText.isNotBlank()) {
                     Text(
-                        text = message.sourceNote,
+                        text = footerText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier

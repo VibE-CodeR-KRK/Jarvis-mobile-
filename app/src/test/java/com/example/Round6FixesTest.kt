@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import com.example.chat.ChatTextExporter
 import com.example.data.local.MessageEntity
 import com.example.online.AiProviderConfig
@@ -13,8 +15,10 @@ import com.example.online.OnlineProviderCatalog
 import com.example.search.WebSearchOutcome
 import com.example.search.WebSearchPromptContext
 import com.example.search.WebSearchResult
+import com.example.search.WebSearchTriggers
 import com.example.ui.OnlineChatCoordinator
 import com.example.ui.StreamingScrollPolicy
+import com.example.ui.screens.formatInlineMarkdownAnnotated
 import com.example.voice.OfflineVoiceController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -606,5 +610,194 @@ class Round6FixesTest {
             "Voice input isn't available on this phone yet.",
             controller.state.value.statusMessage,
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // TASK 6 — Web search prompt instruction/placement, footer domains, bold text
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun task6a_buildChatPayload_withSearchResults_includesInstructionAndResultsImmediatelyBeforeUserQuestion() {
+        val ctx = WebSearchPromptContext(
+            query = "what is the weather in newyork today",
+            results = listOf(
+                WebSearchResult(
+                    title = "New York, NY Weather Forecast",
+                    url = "https://weather.com/weather/today/l/USNY0996:1:US",
+                    domain = "weather.com",
+                    snippet = "Today in New York: High 58°F, Low 44°F, partly cloudy with light breeze.",
+                ),
+                WebSearchResult(
+                    title = "New York, NY Today Weather",
+                    url = "https://www.weather-us.com/en/new-york-usa/new-york-weather-today",
+                    domain = "weather-us.com",
+                    snippet = "Current temperature 54°F, humidity 60%.",
+                ),
+                WebSearchResult(
+                    title = "New York Temperatures Today",
+                    url = "https://temperatures.com/us/new-york",
+                    domain = "temperatures.com",
+                    snippet = "Afternoon peak around 58°F.",
+                ),
+                WebSearchResult(
+                    title = "New York Forecast",
+                    url = "https://weatheo.com/new-york",
+                    domain = "weatheo.com",
+                    snippet = "Low chance of rain (10%).",
+                ),
+            ),
+            sourcesSummary = "Web search (DuckDuckGo): weather.com, weather-us.com, temperatures.com, weatheo.com",
+            providerLabel = "DuckDuckGo",
+        )
+        val formatted = OnlineChatCoordinator.formatWebSearchContext(ctx)
+        val payload = OnlineDisclosureFormatter.buildChatPayload(
+            model = "gpt-4o-mini",
+            currentPrompt = "what is the weather in newyork today",
+            recentHistory = listOf("hi" to "hello"),
+            approvedMemoryLines = emptyList(),
+            includeMemoriesApproved = false,
+            systemInstructions = "Be concise.",
+            webSearchContextText = formatted,
+            webSearchAvailable = true,
+            currentDateTimeLabel = "2026-12-17 09:00 UTC",
+        )
+
+        val searchIdx = payload.messages.indexOfFirst {
+            it.role == "system" &&
+                it.content.contains(OnlineDisclosureFormatter.WEB_SEARCH_RESULTS_SYSTEM_INSTRUCTION)
+        }
+        val baseSystemIdx = payload.messages.indexOfFirst {
+            it.role == "system" && it.content.startsWith("System Instructions:")
+        }
+        val historyAssistantIdx = payload.messages.indexOfFirst {
+            it.role == "assistant" && it.content == "hello"
+        }
+        val finalUserIdx = payload.messages.lastIndex
+
+        assertTrue("Payload must contain web search results instruction", searchIdx > baseSystemIdx)
+        assertTrue("Search context must appear after recent history", searchIdx > historyAssistantIdx)
+        assertEquals(
+            "Search context system message must appear immediately before the final user question",
+            finalUserIdx - 1,
+            searchIdx,
+        )
+        assertEquals("user", payload.messages[finalUserIdx].role)
+        assertEquals("what is the weather in newyork today", payload.messages[finalUserIdx].content)
+
+        val searchContent = payload.messages[searchIdx].content
+        assertTrue(searchContent.contains("Answer the question directly from these search results"))
+        assertTrue(searchContent.contains("weather.com"))
+        assertTrue(searchContent.contains("High 58°F, Low 44°F"))
+        assertTrue(searchContent.contains("weatheo.com"))
+    }
+
+    @Test
+    fun task6b_buildChatPayload_withoutSearchResults_omitsSearchResultsInstruction() {
+        val payloadWithSearchEnabled = OnlineDisclosureFormatter.buildChatPayload(
+            model = "gpt-4o-mini",
+            currentPrompt = "tell me a joke",
+            recentHistory = emptyList(),
+            approvedMemoryLines = emptyList(),
+            includeMemoriesApproved = false,
+            webSearchContextText = "",
+            webSearchAvailable = true,
+        )
+        val payloadWithSearchDisabled = OnlineDisclosureFormatter.buildChatPayload(
+            model = "gpt-4o-mini",
+            currentPrompt = "tell me a joke",
+            recentHistory = emptyList(),
+            approvedMemoryLines = emptyList(),
+            includeMemoriesApproved = false,
+            webSearchContextText = "",
+            webSearchAvailable = false,
+        )
+
+        for (payload in listOf(payloadWithSearchEnabled, payloadWithSearchDisabled)) {
+            assertFalse(
+                "WEB_SEARCH_RESULTS_SYSTEM_INSTRUCTION must be absent when no search results are attached",
+                payload.messages.any {
+                    it.content.contains(OnlineDisclosureFormatter.WEB_SEARCH_RESULTS_SYSTEM_INSTRUCTION)
+                },
+            )
+            assertFalse(
+                "Web search context block must be absent when no search results are attached",
+                payload.messages.any { it.content.contains("Web search context:") },
+            )
+        }
+    }
+
+    @Test
+    fun task6c_footerDisplay_showsDomainsOnlyAndNoRawUrls_whileSourceNotePreservesLinksForChips() {
+        val ctx = WebSearchPromptContext(
+            query = "what is the weather in newyork today",
+            results = listOf(
+                WebSearchResult(
+                    title = "NY Weather",
+                    url = "https://weather.com/weather/today/l/USNY0996:1:US",
+                    domain = "weather.com",
+                    snippet = "58F partly cloudy",
+                ),
+                WebSearchResult(
+                    title = "Weather US",
+                    url = "https://www.weather-us.com/en/new-york-usa/new-york-weather-today",
+                    domain = "weather-us.com",
+                    snippet = "54F",
+                ),
+                WebSearchResult(
+                    title = "Temperatures",
+                    url = "https://temperatures.com/us/new-york",
+                    domain = "temperatures.com",
+                    snippet = "58F high",
+                ),
+                WebSearchResult(
+                    title = "Weatheo",
+                    url = "https://weatheo.com/new-york",
+                    domain = "weatheo.com",
+                    snippet = "10% rain",
+                ),
+            ),
+            sourcesSummary = "Web search (DuckDuckGo): weather.com, weather-us.com, temperatures.com, weatheo.com",
+            providerLabel = "DuckDuckGo",
+        )
+        val rawNote = OnlineChatCoordinator.formatSourceNote(
+            fallbackUsedNotice = null,
+            includedMemories = false,
+            includedAttachedFile = false,
+            webSearchContext = ctx,
+        )
+        // Raw sourceNote keeps safe HTTPS URLs so SourceLinksRow tappable domain chips continue working.
+        assertEquals(4, WebSearchTriggers.extractSafeHttpUrls(rawNote).size)
+
+        val footerDisplay = OnlineChatCoordinator.formatSourceFooterDisplay(rawNote)
+        assertFalse("Footer must not contain http:// URLs", footerDisplay.contains("http://"))
+        assertFalse("Footer must not contain https:// URLs", footerDisplay.contains("https://"))
+        assertTrue(footerDisplay.contains("weather.com"))
+        assertTrue(footerDisplay.contains("weather-us.com"))
+        assertTrue(footerDisplay.contains("temperatures.com"))
+        assertTrue(footerDisplay.contains("weatheo.com"))
+        assertEquals(
+            "Sent current message + recent turns over HTTPS · Web search (DuckDuckGo): weather.com, weather-us.com, temperatures.com, weatheo.com",
+            footerDisplay,
+        )
+
+        val fallbackUrlsOnly = OnlineChatCoordinator.formatSourceFooterDisplay(
+            "Sources: https://weather.com/today https://www.weather-us.com/ny",
+        )
+        assertEquals("Sources: weather.com, weather-us.com", fallbackUrlsOnly)
+        assertFalse(fallbackUrlsOnly.contains("https://"))
+    }
+
+    @Test
+    fun task6d_inlineMarkdown_rendersBoldWithoutAsterisks() {
+        val annotated = formatInlineMarkdownAnnotated(
+            rawText = "**New York today:** High **58°F** with light breeze (weather.com).",
+            codeBackground = Color.LightGray,
+        )
+        assertFalse("Rendered text must not show ** asterisks", annotated.text.contains("**"))
+        assertEquals("New York today: High 58°F with light breeze (weather.com).", annotated.text)
+        val boldRanges = annotated.spanStyles.filter { it.item.fontWeight == FontWeight.Bold }
+        assertEquals(2, boldRanges.size)
+        assertEquals("New York today:", annotated.text.substring(boldRanges[0].start, boldRanges[0].end))
+        assertEquals("58°F", annotated.text.substring(boldRanges[1].start, boldRanges[1].end))
     }
 }
