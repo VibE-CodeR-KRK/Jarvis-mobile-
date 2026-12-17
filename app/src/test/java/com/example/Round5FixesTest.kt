@@ -4,7 +4,6 @@ import com.example.data.repository.JarvisSampleCatalog
 import com.example.domain.model.HardwareProfile
 import com.example.online.AiProviderConfig
 import com.example.online.ApiKeyVault
-import com.example.online.ImageGenerationPolicy
 import com.example.online.ModelPickerBuilder
 import com.example.online.OnlineApiClient
 import com.example.online.OnlineChatOutcome
@@ -16,8 +15,6 @@ import com.example.ui.FallbackTarget
 import com.example.ui.JarvisUiState
 import com.example.ui.OnlineChatCoordinator
 import com.example.ui.screens.ChatSpacing
-import com.example.voice.PiperVoiceStatusLabels
-import com.example.voice.ReflectiveSherpaOnnxTtsEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -48,58 +45,6 @@ class Round5FixesTest {
         override fun decode(encoded: String): ByteArray = Base64.getDecoder().decode(encoded)
     }
 
-    // ---- FIX 1: Image generation key isolation, Pictures/PALM plan, and Share plan ----
-
-    @Test
-    fun imageGeneration_neverUsesChatKeyAndBlocksWithoutDedicatedImageKey() {
-        val vault = ApiKeyVault(FakeStore(), FakeCipher(), FakeBase64())
-        vault.saveApiKey("sk-chat-only-secret-1234", keySlot = "provider_openai")
-        vault.saveApiKey("sk-default-chat-secret-5678", keySlot = ApiKeyVault.DEFAULT_SLOT)
-
-        assertFalse(vault.hasApiKey(ApiKeyVault.IMAGE_SLOT))
-        val missingKey = ImageGenerationPolicy.resolveImageApiKey(vault.loadApiKey(ApiKeyVault.IMAGE_SLOT))
-        assertNull(missingKey)
-        assertFalse(ImageGenerationPolicy.canSendImageRequest(vault.loadApiKey(ApiKeyVault.IMAGE_SLOT)))
-        assertFalse(ImageGenerationPolicy.canSendImageRequest("   "))
-
-        vault.saveApiKey("sk-image-only-9999", keySlot = ApiKeyVault.IMAGE_SLOT)
-        assertTrue(vault.hasApiKey(ApiKeyVault.IMAGE_SLOT))
-        assertEquals(
-            "sk-image-only-9999",
-            ImageGenerationPolicy.resolveImageApiKey(vault.loadApiKey(ApiKeyVault.IMAGE_SLOT)),
-        )
-        assertTrue(ImageGenerationPolicy.canSendImageRequest(vault.loadApiKey(ApiKeyVault.IMAGE_SLOT)))
-    }
-
-    @Test
-    fun imageGeneration_gallerySavePlanTargetsPicturesPalm() {
-        val plan = ImageGenerationPolicy.buildGallerySavePlan(
-            displayName = "../unsafe/my image?.png",
-            mimeType = "IMAGE/PNG",
-        )
-        assertEquals("Pictures/PALM", plan.relativePath)
-        assertEquals("image/png", plan.mimeType)
-        assertEquals(1, plan.isPending)
-        assertFalse(plan.displayName.contains('/'))
-        assertFalse(plan.displayName.contains(".."))
-        assertTrue(plan.displayName.endsWith(".png"))
-    }
-
-    @Test
-    fun imageGeneration_shareIntentPlanUsesFileProviderAndSanitizesName() {
-        val plan = ImageGenerationPolicy.buildShareIntentPlan(
-            packageName = "com.aistudio.jarvismobile.qrxkvn",
-            displayName = "gen/../../pic.webp",
-            mimeType = "",
-            chooserTitle = "Share generated image",
-        )
-        assertEquals("com.aistudio.jarvismobile.qrxkvn.fileprovider", plan.authority)
-        assertEquals("image/png", plan.mimeType)
-        assertTrue(plan.grantReadPermission)
-        assertFalse(plan.safeFileName.contains('/'))
-        assertFalse(plan.safeFileName.contains(".."))
-        assertEquals("Share generated image", plan.chooserTitle)
-    }
 
     // ---- FIX 2: HTTP 402 out-of-credits message and fallback offer ----
 
@@ -200,15 +145,6 @@ class Round5FixesTest {
         assertFalse(statusLine.contains("Search"))
     }
 
-    @Test
-    fun piperRuntime_notBundledAndLabelMatchesConstants() {
-        val engine = ReflectiveSherpaOnnxTtsEngine()
-        assertFalse(engine.isRuntimeBundled())
-        assertTrue(PiperVoiceStatusLabels.RUNTIME_NOT_BUNDLED_LABEL.contains("not bundled", ignoreCase = true))
-        assertTrue(PiperVoiceStatusLabels.RUNTIME_NOT_BUNDLED_LABEL.contains("Android TTS", ignoreCase = true))
-        assertTrue(PiperVoiceStatusLabels.RUNTIME_NOT_BUNDLED_FALLBACK_REASON.contains("not bundled", ignoreCase = true))
-    }
-
     // ---- Item 11 & 16: Shared spacing tokens & extracted JarvisUiState defaults ----
 
     @Test
@@ -246,8 +182,6 @@ class Round5FixesTest {
         assertTrue(state.offlineOnly)
         assertFalse(state.webSearchEnabled)
         assertFalse(state.routeChatOnline)
-        assertFalse(state.wakeWordEnabled)
-        assertFalse(state.wakeWordConsentAcknowledged)
         assertEquals(100, state.speechSpeedPercent)
     }
 }

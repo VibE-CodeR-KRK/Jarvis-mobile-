@@ -395,10 +395,8 @@ class MemoryRepository(
         const val PREF_ONLINE_AI_ENABLED = "online_ai_enabled"
         const val PREF_ONLINE_BASE_URL = "online_base_url"
         const val PREF_ONLINE_CHAT_MODEL = "online_chat_model"
-        const val PREF_ONLINE_IMAGE_MODEL = "online_image_model"
         const val PREF_ONLINE_CONSENT_ACK = "online_consent_acknowledged"
         const val PREF_ONLINE_INCLUDE_MEMORIES = "online_include_memories_approved"
-        const val PREF_SELECTED_TTS_VOICE = "selected_tts_voice_id"
         const val PREF_SEEDED_STARTER_MEMORIES = "seeded_starter_memories"
         const val PREF_LAST_LOADED_MODEL_ID = "last_loaded_model_id"
         const val PREF_VISION_MMPROJ_PATH = "vision_mmproj_path"
@@ -407,14 +405,11 @@ class MemoryRepository(
         const val PREF_CUSTOM_SYSTEM_INSTRUCTIONS = "custom_system_instructions"
         const val PREF_ONLINE_PROVIDERS_JSON = "online_providers_json"
         const val PREF_ONLINE_ACTIVE_PROVIDER_ID = "online_active_provider_id"
-        const val PREF_IMAGE_GEN_BASE_URL = "image_gen_base_url"
-        const val PREF_IMAGE_GEN_MODEL = "image_gen_model"
         const val PREF_SPEECH_SPEED_PERCENT = "speech_speed_percent"
         const val PREF_ONLINE_TTS_ENABLED = "online_tts_enabled"
         const val PREF_ONLINE_TTS_BASE_URL = "online_tts_base_url"
         const val PREF_ONLINE_TTS_MODEL = "online_tts_model"
         const val PREF_ONLINE_TTS_VOICE = "online_tts_voice"
-        const val PREF_WAKE_WORD_CONSENT_ACK = "wake_word_consent_acknowledged"
 
         val STARTER_MEMORY_IDS = setOf("mem-device-policy", "mem-offline-policy")
 

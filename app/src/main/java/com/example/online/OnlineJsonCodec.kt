@@ -42,33 +42,26 @@ object OnlineJsonCodec {
         append("]}")
     }
 
-    fun encodeImageRequest(
-        model: String,
-        prompt: String,
-        size: String = OnlineApiLimits.DEFAULT_IMAGE_SIZE,
+
+    fun encodeGoogleTtsRequest(
+        text: String,
+        languageCode: String = "en-US",
+        voiceName: String = OnlineTtsLimits.DEFAULT_GOOGLE_VOICE,
+        ssmlGender: String = "NEUTRAL",
+        speakingRate: Float = 1.0f,
     ): String = buildString {
+        val clampedRate = speakingRate.coerceIn(0.5f, 2.0f)
         append('{')
-        append("\"model\":").append(quote(model.trim())).append(',')
-        append("\"prompt\":").append(quote(prompt.trim())).append(',')
-        append("\"n\":1,")
-        append("\"size\":").append(quote(size))
+        append("\"input\":{\"text\":").append(quote(text.trim())).append("},")
+        append("\"voice\":{\"languageCode\":").append(quote(languageCode))
+        if (voiceName.isNotBlank()) {
+            append(",\"name\":").append(quote(voiceName.trim()))
+        }
+        append(",\"ssmlGender\":").append(quote(ssmlGender)).append("},")
+        append("\"audioConfig\":{\"audioEncoding\":\"MP3\",\"speakingRate\":").append(clampedRate).append("}")
         append('}')
     }
 
-    fun encodeSpeechRequest(
-        model: String,
-        voice: String,
-        input: String,
-        speed: Float = 1.0f,
-    ): String = buildString {
-        val clampedSpeed = speed.coerceIn(0.5f, 2.0f)
-        append('{')
-        append("\"model\":").append(quote(model.trim())).append(',')
-        append("\"voice\":").append(quote(voice.trim())).append(',')
-        append("\"input\":").append(quote(input.trim())).append(',')
-        append("\"speed\":").append(clampedSpeed)
-        append('}')
-    }
 
     fun parse(json: String): Any? = JsonReader(json).parseValue()
 

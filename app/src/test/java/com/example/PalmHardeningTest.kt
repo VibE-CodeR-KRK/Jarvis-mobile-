@@ -39,7 +39,7 @@ import org.robolectric.annotation.Config
  * and are intentionally not duplicated here.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
+@Config(sdk = [34])
 class PalmHardeningTest {
 
     @Test

@@ -19,8 +19,20 @@ import java.util.Locale
  */
 object ChatTextExporter {
 
-    private const val SHARE_CACHE_DIR = "chat_exports"
+    const val SHARE_CACHE_DIR = "exports"
+    const val MARKDOWN_FILENAME = "palm_chat_export.md"
+    const val MARKDOWN_MIME_TYPE = "text/markdown"
+    const val JSON_FILENAME = "palm_chat_export.json"
+    const val JSON_MIME_TYPE = "application/json"
     private const val PRIVACY_GUARD_MODEL = "PALM Privacy Guard"
+
+    private fun containsSecret(text: String): Boolean =
+        SensitiveDataGuard.containsSensitiveData(text) || SensitiveDataGuard.isSecretAssignment(text)
+
+    private fun safeTitle(raw: String): String {
+        val clean = raw.trim()
+        return if (clean.isBlank() || containsSecret(clean)) "PALM Chat Session" else clean
+    }
 
     fun filterExportableMessages(messages: List<MessageEntity>): List<MessageEntity> {
         val result = ArrayList<MessageEntity>(messages.size)
@@ -31,17 +43,21 @@ object ChatTextExporter {
                 // Drop the secret-screen notice and the preceding user message if it held a secret.
                 val prev = result.lastOrNull()
                 if (prev != null && prev.role.equals("USER", ignoreCase = true) &&
-                    SensitiveDataGuard.containsSensitiveData(prev.content)
+                    containsSecret(prev.content)
                 ) {
                     result.removeAt(result.lastIndex)
                 }
                 continue
             }
-            if (SensitiveDataGuard.containsSensitiveData(msg.content)) {
+            if (containsSecret(msg.content)) {
                 continue
             }
-            val safeSourceNote = if (SensitiveDataGuard.containsSensitiveData(msg.sourceNote)) "" else msg.sourceNote
-            result.add(if (safeSourceNote == msg.sourceNote) msg else msg.copy(sourceNote = safeSourceNote))
+            val safeSourceNote = if (containsSecret(msg.sourceNote)) "" else msg.sourceNote
+            val safeModelName = if (containsSecret(msg.modelName)) "PALM" else msg.modelName
+            result.add(
+                if (safeSourceNote == msg.sourceNote && safeModelName == msg.modelName) msg
+                else msg.copy(sourceNote = safeSourceNote, modelName = safeModelName)
+            )
         }
         return result
     }
@@ -51,7 +67,7 @@ object ChatTextExporter {
         messages: List<MessageEntity>,
     ): String = buildString {
         val safeMessages = filterExportableMessages(messages)
-        append("# ").append(conversationTitle.ifBlank { "PALM Chat Session" }).append("\n\n")
+        append("# ").append(safeTitle(conversationTitle)).append("\n\n")
         append("*Exported on: ").append(SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())).append("*\n\n---\n\n")
 
         for (msg in safeMessages) {
@@ -72,7 +88,7 @@ object ChatTextExporter {
     ): String = buildString {
         val safeMessages = filterExportableMessages(messages)
         append("{\n")
-        append("  \"title\": \"").append(escapeJson(conversationTitle)).append("\",\n")
+        append("  \"title\": \"").append(escapeJson(safeTitle(conversationTitle))).append("\",\n")
         append("  \"exportedAt\": ").append(System.currentTimeMillis()).append(",\n")
         append("  \"messageCount\": ").append(safeMessages.size).append(",\n")
         append("  \"messages\": [\n")
@@ -104,6 +120,18 @@ object ChatTextExporter {
         } ?: error("Could not open destination URI for writing.")
     }
 
+    fun buildShareIntent(
+        uri: Uri,
+        filename: String,
+        mimeType: String,
+    ): Intent = Intent(Intent.ACTION_SEND).apply {
+        type = mimeType
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, filename)
+        clipData = android.content.ClipData.newRawUri(filename, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
     fun shareTextFile(
         context: Context,
         content: String,
@@ -111,18 +139,21 @@ object ChatTextExporter {
         mimeType: String,
         chooserTitle: String,
     ): Result<Unit> = runCatching {
-        val dir = File(context.cacheDir, SHARE_CACHE_DIR).apply { if (!exists()) mkdirs() }
-        val file = File(dir, filename)
+        val dir = File(context.cacheDir, SHARE_CACHE_DIR)
+        if (!dir.exists() && !dir.mkdirs()) {
+            error("Could not create temporary export folder.")
+        }
+        val safeName = File(filename).name
+        val file = File(dir, safeName)
+        if (!file.canonicalPath.startsWith(dir.canonicalPath + File.separator)) {
+            throw SecurityException("Blocked invalid export file path.")
+        }
         FileOutputStream(file).use { out ->
             out.write(content.toByteArray(Charsets.UTF_8))
             out.flush()
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+        val shareIntent = buildShareIntent(uri, safeName, mimeType)
         val chooser = Intent.createChooser(shareIntent, chooserTitle).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

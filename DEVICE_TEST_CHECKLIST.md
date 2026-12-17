@@ -44,7 +44,7 @@
 
 ---
 
-## Part 3 — Providers, Model Picker, Image Gen, Export & Voice
+## Part 3 — Providers, Model Picker, Export & Voice
 
 ### 7. Grouped Model Picker
 - [ ] **Steps:** Tap the model chip at the top of Chat.
@@ -61,10 +61,6 @@
 - [ ] **Expected Result:** Falls back to the next configured provider with a key, or to the loaded local model if available, displaying a notice naming which provider/model was used.
 - [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
 
-### 10. Separate Image Generation Provider in Chat
-- [ ] **Steps:** In Chat, tap the `Image` chip, expand settings (gear icon), enter a separate HTTPS URL, model, and API key, save, and submit a prompt.
-- [ ] **Expected Result:** Image config uses its own Keystore slot (`image_generation`), separate from chat. Chat keys are not sent to a different image host.
-- [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
 
 ### 11. Assistant Persona Presets
 - [ ] **Steps:** Tap the `Persona` chip in Chat, pick a preset (e.g., Concise & Direct) or Custom instructions, apply, and send a message.
@@ -76,9 +72,9 @@
 - [ ] **Expected Result:** Opens Android share sheet with properly formatted `.md` or `.json` file containing messages and source notes.
 - [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
 
-### 13. Speech Speed Percentage & Wake-Word Consent
-- [ ] **Steps:** Open Voice screen. Adjust the `Speech speed` slider (50%–200%) and tap `Speak Offline`. Toggle `Wake-Word Detection` ON.
-- [ ] **Expected Result:** Slider updates label (`100% (50%–200%)`) and applies to TTS playback rate. Wake-word toggle shows an explicit opt-in consent dialog before checking microphone permission or noting unavailable on-device STT.
+### 13. Speech Speed Percentage
+- [ ] **Steps:** Open Voice screen. Adjust the `Speech speed` slider (50%–200%) and tap `Speak Reply`.
+- [ ] **Expected Result:** Slider updates label (`100% (50%–200%)`) and applies to both Android TTS and Online TTS playback rate.
 - [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
 
 ### 14. Attachment Isolation (No Repeat of Old Files)
@@ -86,9 +82,9 @@
 - [ ] **Expected Result:** Reply about File B does not repeat or reference File A's text unless File A is attached again.
 - [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
 
-### 15. Online TTS (Opt-in HTTPS, Secret Screening & Shared Speed Slider)
-- [ ] **Steps:** Open Voice screen, scroll to `Online TTS (Opt-in · HTTPS)`, enter an HTTPS base URL, model (`tts-1`), select a voice chip, enter an API key, save, and enable the switch. Adjust the shared `Speech speed` slider (50%–200%) and tap `Speak Offline` on a normal reply, then test on a reply containing `api_key = sk-test123`, then disable network or delete the key.
-- [ ] **Expected Result:** Normal reply speaks via Online TTS at the selected speed using its own Keystore slot (`online_tts`), masked key hint is shown on reopen, secret-like text is blocked with a fallback notice and spoken locally, and offline/error/deleted-key states fall back cleanly to Piper/Android TTS.
+### 15. Online TTS (Google Cloud REST API, Secret Screening & Shared Speed Slider)
+- [ ] **Steps:** Open Voice screen, scroll to `Online TTS (Opt-in · HTTPS)`, keep `https://texttospeech.googleapis.com/v1/text:synthesize`, select a Standard voice chip (e.g. `en-US-Standard-C`), enter an API key, save, and enable the switch. Adjust the shared `Speech speed` slider (50%–200%) and tap `Speak Reply` on a normal reply, then test on a reply containing `api_key = sk-test123`, then disable network or delete the key.
+- [ ] **Expected Result:** Normal reply speaks via Google Cloud Online TTS at the selected speed using its own Keystore slot (`online_tts`), masked key hint is shown on reopen, secret-like text is blocked with a fallback notice and spoken via Android TTS, and offline/error/deleted-key states fall back cleanly to Android TTS with a clear notice.
 - [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
 
 ### 16. Per-Provider Web Search Capability Flag
@@ -96,28 +92,18 @@
 - [ ] **Expected Result:** The `Search` tag disappears from that provider's models in `Select Model`, and PALM does not attach automatic web search results when using that provider. Toggling it back ON restores the `Search` tag and search behavior.
 - [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
 
-### 17. Foreground Wake-Word Service & Notification Stop Action
-- [ ] **Steps:** On Voice screen, toggle `Wake-Word Detection` ON and confirm the consent dialog.
-- [ ] **Expected Result:** On devices without on-device STT (e.g., Mi 10T / MIUI without offline speech pack), the service refuses to run and stops immediately with a clear status note. On devices with Android 12+ on-device STT and `RECORD_AUDIO` granted, a persistent notification (`PALM Wake-Word Active`) appears with a `Stop` button; tapping `Stop` terminates the service and switches the UI toggle off.
-- [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
-
 ---
 
-## Part 4 — Runtime Labels, Structure, Tests & Release Readiness
+## Part 4 — Structure, Tests & Release Readiness
 
-### 18. Piper Voice Not-Bundled Status Label (Verification Item 15)
-- [ ] **Steps:** Open Voice screen and inspect the `Offline Voices (Piper / sherpa-onnx)` card.
-- [ ] **Expected Result:** Shows that the `sherpa-onnx` AAR is not bundled in this build and Android TTS stays active as fallback. `ReflectiveSherpaOnnxTtsEngine().isRuntimeBundled()` returns `false`.
-- [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
-
-### 19. Modularized ViewModel & Chat Screen Regression (Verification Item 16)
-- [ ] **Steps:** Open Chat, switch models, attach a file, stream a reply, open Persona/Image/Export menus, and switch tabs.
+### 19. Modularized ViewModel & Chat Screen Regression
+- [ ] **Steps:** Open Chat, switch models, attach a file, stream a reply, open Persona/Export menus, and switch tabs.
 - [ ] **Expected Result:** Zero behaviour change after extracting `JarvisUiState.kt`, `OnlineChatCoordinator.kt`, `StreamingScrollPolicy.kt`, `ModelPickerBuilder.kt`, `ChatSpacing.kt`, `FirstLaunchSetupCard.kt`, `ChatComposerBar.kt`, `ChatActionChipsRow.kt`, `ChatAttachmentDialogs.kt`, `ChatComponents.kt`, `ChatDialogs.kt`, and `ChatMessageRow.kt`.
 - [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
 
-### 20. Unit Test Coverage Check (Verification Item 17)
+### 20. Unit Test Coverage Check
 - [ ] **Steps:** Run `./gradlew testDebugUnitTest --no-daemon`.
-- [ ] **Expected Result:** All pure-JVM unit tests pass covering attachments (1), secret screen (2), streaming/composer policy (3), web search (4), speech speed (5), grouped model picker (6), multi-provider Keystore masking (7), HTTP 401/402/429/offline fallback (8), per-provider search flag (9), image key isolation/save/share plans (10), chat export PDF/MD/JSON (12), personas (13), wake word (14), Piper status label (15), and local chat regression (19).
+- [ ] **Expected Result:** All unit tests pass covering attachments, secret screen, streaming/composer policy, web search, speech speed, grouped model picker, multi-provider Keystore masking, HTTP 401/402/429/offline fallback, per-provider search flag, Google Cloud Online TTS, chat export PDF/MD/JSON, personas, and local chat regression.
 - [ ] **Pass / Fail:** [ ] Pass  [ ] Fail
 
 ### 21. Clutter Removal (Verification Item 20)

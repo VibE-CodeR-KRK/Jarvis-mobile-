@@ -6,7 +6,6 @@ import com.example.online.OnlineJsonCodec
 import com.example.search.WebSearchTriggers
 import com.example.ui.OnlineChatCoordinator
 import com.example.ui.StreamingScrollPolicy
-import com.example.voice.PiperVoiceSpeedMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -193,17 +192,12 @@ class Round4FixesTest {
 
     @Test
     fun speechSpeed_unifiedPercentScaleConvertsConsistentlyAndClamps() {
-        assertEquals(50, PiperVoiceSpeedMath.clampPercent(10))
-        assertEquals(100, PiperVoiceSpeedMath.clampPercent(100))
-        assertEquals(200, PiperVoiceSpeedMath.clampPercent(350))
+        val low = OnlineJsonCodec.encodeGoogleTtsRequest(text = "Test", speakingRate = 10f / 100f)
+        val normal = OnlineJsonCodec.encodeGoogleTtsRequest(text = "Test", speakingRate = 100f / 100f)
+        val high = OnlineJsonCodec.encodeGoogleTtsRequest(text = "Test", speakingRate = 350f / 100f)
 
-        assertEquals(0.5f, PiperVoiceSpeedMath.percentToSpeedFactor(50), 0.001f)
-        assertEquals(1.0f, PiperVoiceSpeedMath.percentToSpeedFactor(100), 0.001f)
-        assertEquals(1.5f, PiperVoiceSpeedMath.percentToSpeedFactor(150), 0.001f)
-        assertEquals(2.0f, PiperVoiceSpeedMath.percentToSpeedFactor(200), 0.001f)
-
-        assertEquals(2.0f, PiperVoiceSpeedMath.percentToLengthScale(50), 0.001f)
-        assertEquals(1.0f, PiperVoiceSpeedMath.percentToLengthScale(100), 0.001f)
-        assertEquals(0.5f, PiperVoiceSpeedMath.percentToLengthScale(200), 0.001f)
+        assertTrue(low.contains("\"speakingRate\":0.5"))
+        assertTrue(normal.contains("\"speakingRate\":1.0"))
+        assertTrue(high.contains("\"speakingRate\":2.0"))
     }
 }

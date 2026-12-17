@@ -11,7 +11,6 @@ import com.example.online.OnlineDisclosureFormatter
 import com.example.online.OnlineProviderCatalog
 import com.example.online.VaultBackingStore
 import com.example.online.VaultCipher
-import com.example.voice.WakeWordPhraseMatcher
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -76,22 +75,23 @@ class Phase3To5FeaturesTest {
 
         vault.saveApiKey("sk-openai-1234567890", keySlot = "provider_openai")
         vault.saveApiKey("gsk-groq-abcdefghijkl", keySlot = "provider_groq")
-        vault.saveApiKey("img-short", keySlot = ApiKeyVault.IMAGE_SLOT)
+        vault.saveApiKey("tts-short", keySlot = ApiKeyVault.TTS_SLOT)
 
         assertTrue(vault.hasApiKey("provider_openai"))
         assertTrue(vault.hasApiKey("provider_groq"))
-        assertTrue(vault.hasApiKey(ApiKeyVault.IMAGE_SLOT))
+        assertTrue(vault.hasApiKey(ApiKeyVault.TTS_SLOT))
+        assertEquals("online_tts", ApiKeyVault.TTS_SLOT)
         assertFalse(vault.hasApiKey("provider_openrouter"))
 
         assertEquals("sk-...7890", vault.getMaskedKey("provider_openai"))
         assertEquals("gsk...ijkl", vault.getMaskedKey("provider_groq"))
-        assertEquals("img-short", vault.loadApiKey(ApiKeyVault.IMAGE_SLOT))
+        assertEquals("tts-short", vault.loadApiKey(ApiKeyVault.TTS_SLOT))
         assertNull(vault.getMaskedKey("provider_openrouter"))
 
         vault.deleteApiKey("provider_groq")
         assertFalse(vault.hasApiKey("provider_groq"))
         assertTrue(vault.hasApiKey("provider_openai"))
-        assertTrue(vault.hasApiKey(ApiKeyVault.IMAGE_SLOT))
+        assertTrue(vault.hasApiKey(ApiKeyVault.TTS_SLOT))
     }
 
     @Test
@@ -129,13 +129,6 @@ class Phase3To5FeaturesTest {
         )
     }
 
-    @Test
-    fun wakeWordMatcher_handlesCasingAndPunctuation() {
-        assertTrue(WakeWordPhraseMatcher.matchesWakeWord("Hey, PALM! What time is it?"))
-        assertTrue(WakeWordPhraseMatcher.matchesWakeWord("ok palm"))
-        assertFalse(WakeWordPhraseMatcher.matchesWakeWord("Good morning everyone"))
-        assertFalse(WakeWordPhraseMatcher.matchesWakeWord("   "))
-    }
 
     @Test
     fun chatTextExporter_exportsMarkdownAndJson() {

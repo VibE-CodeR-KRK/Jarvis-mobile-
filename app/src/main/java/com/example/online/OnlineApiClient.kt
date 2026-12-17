@@ -5,7 +5,14 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.example.memory.SensitiveDataGuard
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -22,6 +29,8 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 fun interface OnlineConnectivityChecker {
     fun hasInternet(): Boolean
@@ -40,23 +49,9 @@ class AndroidConnectivityChecker(context: Context) : OnlineConnectivityChecker {
     }
 }
 
-sealed interface ParsedImageResponse {
-    data class Base64Bytes(
-        val bytes: ByteArray,
-        val revisedPrompt: String?,
-    ) : ParsedImageResponse
-
-    data class RemoteHttpsUrl(
-        val url: String,
-        val revisedPrompt: String?,
-    ) : ParsedImageResponse
-
-    data class Error(val reason: String) : ParsedImageResponse
-}
-
 /**
  * HTTPS-only OkHttp client for user-configured OpenAI-compatible endpoints.
- * Handles Test Connection, Chat Completions, and Image Generation with strict timeouts,
+ * Handles Test Connection, Chat Completions, and Online TTS with strict timeouts,
  * capped response sizes, no redirects, and clean offline fallback.
  */
 class OnlineApiClient(
@@ -64,10 +59,6 @@ class OnlineApiClient(
     private val chatHttpClient: OkHttpClient = buildDefaultClient(
         readTimeoutSec = OnlineApiLimits.READ_TIMEOUT_SEC,
         callTimeoutSec = OnlineApiLimits.CALL_TIMEOUT_SEC,
-    ),
-    private val imageHttpClient: OkHttpClient = buildDefaultClient(
-        readTimeoutSec = OnlineApiLimits.IMAGE_READ_TIMEOUT_SEC,
-        callTimeoutSec = OnlineApiLimits.IMAGE_CALL_TIMEOUT_SEC,
     ),
 ) {
 
@@ -124,6 +115,7 @@ class OnlineApiClient(
         attachedFileText: String = "",
         systemInstructions: String = "",
         webSearchContextText: String = "",
+        webSearchAvailable: Boolean = false,
     ): OnlineChatOutcome = withContext(Dispatchers.IO) {
         val urlCheck = OnlineUrlValidator.validateHttpsBaseUrl(config.baseUrl)
         if (urlCheck !is BaseUrlValidationResult.Valid) {
@@ -148,6 +140,7 @@ class OnlineApiClient(
             attachedFileText = attachedFileText,
             systemInstructions = systemInstructions,
             webSearchContextText = webSearchContextText,
+            webSearchAvailable = webSearchAvailable,
         )
         val jsonBody = OnlineJsonCodec.encodeChatRequest(payload)
         val request = Request.Builder()
@@ -157,8 +150,9 @@ class OnlineApiClient(
             .header("Accept", "application/json")
             .build()
 
+        val call = chatHttpClient.newCall(request)
         try {
-            chatHttpClient.newCall(request).awaitCancellable().use { resp ->
+            call.awaitCancellable().use { resp ->
                 val rawBytes = readBodyCapped(resp.body, OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES)
                 val bodyText = rawBytes.toString(Charsets.UTF_8)
                 if (!resp.isSuccessful) {
@@ -174,6 +168,9 @@ class OnlineApiClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
+            if (call.isCanceled() || !currentCoroutineContext().isActive) {
+                throw CancellationException("Online request cancelled.", e)
+            }
             if (isConnectivityFailure(e)) {
                 OnlineChatOutcome.FallbackToOffline(
                     "Could not reach ${urlCheck.host} — using your offline model instead."
@@ -186,6 +183,9 @@ class OnlineApiClient(
                 )
             }
         } catch (e: Exception) {
+            if (call.isCanceled() || !currentCoroutineContext().isActive) {
+                throw CancellationException("Online request cancelled.", e)
+            }
             OnlineChatOutcome.Error(e.message ?: "Could not read the online reply.")
         }
     }
@@ -199,6 +199,7 @@ class OnlineApiClient(
         attachedFileText: String = "",
         systemInstructions: String = "",
         webSearchContextText: String = "",
+        webSearchAvailable: Boolean = false,
         onToken: (String) -> Unit,
     ): OnlineChatOutcome = withContext(Dispatchers.IO) {
         val urlCheck = OnlineUrlValidator.validateHttpsBaseUrl(config.baseUrl)
@@ -224,6 +225,7 @@ class OnlineApiClient(
             attachedFileText = attachedFileText,
             systemInstructions = systemInstructions,
             webSearchContextText = webSearchContextText,
+            webSearchAvailable = webSearchAvailable,
         )
         val jsonBody = OnlineJsonCodec.encodeChatRequest(payload, stream = true)
         val request = Request.Builder()
@@ -233,173 +235,131 @@ class OnlineApiClient(
             .header("Accept", "text/event-stream, application/json")
             .build()
 
-        try {
-            chatHttpClient.newCall(request).awaitCancellable().use { resp ->
-                if (!resp.isSuccessful) {
-                    val rawBytes = readBodyCapped(resp.body, OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES)
-                    val errorMsg = formatHttpError(resp.code, rawBytes, "Online reply failed")
-                    return@withContext OnlineChatOutcome.Error(
-                        reason = errorMsg,
-                        statusCode = resp.code,
-                        isRecoverableWithFallback = resp.code in setOf(401, 402, 429),
-                    )
-                }
-
-                val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                val body = resp.body ?: return@withContext OnlineChatOutcome.Error("Empty response from server.")
-
-                if (!contentType.contains("event-stream")) {
-                    val rawBytes = readBodyCapped(body, OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES)
-                    val parsed = parseChatCompletionResponse(rawBytes.toString(Charsets.UTF_8), config.chatModel)
-                    if (parsed is OnlineChatOutcome.Success) {
-                        onToken(parsed.content)
+        val call = chatHttpClient.newCall(request)
+        val activeResponseRef = AtomicReference<Response?>(null)
+        val streamCompleted = AtomicBoolean(false)
+        coroutineScope {
+            val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    if (!streamCompleted.get()) {
+                        runCatching { call.cancel() }
+                        runCatching { activeResponseRef.getAndSet(null)?.close() }
                     }
-                    return@withContext parsed
                 }
+            }
+            try {
+                currentCoroutineContext().ensureActive()
+                call.awaitCancellable().use { resp ->
+                    activeResponseRef.set(resp)
+                    currentCoroutineContext().ensureActive()
+                    if (!resp.isSuccessful) {
+                        val rawBytes = readBodyCapped(resp.body, OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES)
+                        val errorMsg = formatHttpError(resp.code, rawBytes, "Online reply failed")
+                        return@coroutineScope OnlineChatOutcome.Error(
+                            reason = errorMsg,
+                            statusCode = resp.code,
+                            isRecoverableWithFallback = resp.code in setOf(401, 402, 429),
+                        )
+                    }
 
-                val accumulated = StringBuilder()
-                var modelUsed = config.chatModel
-                var totalTokens = 0
-                var bytesRead = 0L
+                    val contentType = resp.header("Content-Type").orEmpty().lowercase()
+                    val body = resp.body ?: return@coroutineScope OnlineChatOutcome.Error("Empty response from server.")
 
-                body.source().use { source ->
-                    while (!source.exhausted()) {
-                        val line = source.readUtf8Line() ?: break
-                        bytesRead += line.length + 1
-                        if (bytesRead > OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES) {
-                            throw IOException("Streaming response exceeded size limit.")
+                    if (!contentType.contains("event-stream")) {
+                        val rawBytes = readBodyCapped(body, OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES)
+                        currentCoroutineContext().ensureActive()
+                        val parsed = parseChatCompletionResponse(rawBytes.toString(Charsets.UTF_8), config.chatModel)
+                        if (parsed is OnlineChatOutcome.Success) {
+                            currentCoroutineContext().ensureActive()
+                            onToken(parsed.content)
                         }
-                        when (val parsed = parseSseLine(line)) {
-                            is SseParseResult.Ignore -> continue
-                            is SseParseResult.Done -> break
-                            is SseParseResult.Error -> return@withContext OnlineChatOutcome.Error(parsed.reason)
-                            is SseParseResult.Delta -> {
-                                if (!parsed.model.isNullOrBlank()) modelUsed = parsed.model
-                                if (parsed.totalTokens != null && parsed.totalTokens > 0) {
-                                    totalTokens = parsed.totalTokens
-                                }
-                                if (!parsed.text.isNullOrEmpty()) {
-                                    accumulated.append(parsed.text)
-                                    onToken(parsed.text)
+                        return@coroutineScope parsed
+                    }
+
+                    val accumulated = StringBuilder()
+                    var modelUsed = config.chatModel
+                    var totalTokens = 0
+                    var bytesRead = 0L
+
+                    body.source().use { source ->
+                        while (!source.exhausted()) {
+                            currentCoroutineContext().ensureActive()
+                            val line = source.readUtf8Line() ?: break
+                            currentCoroutineContext().ensureActive()
+                            bytesRead += line.length + 1
+                            if (bytesRead > OnlineApiLimits.MAX_CHAT_RESPONSE_BYTES) {
+                                throw IOException("Streaming response exceeded size limit.")
+                            }
+                            when (val parsed = parseSseLine(line)) {
+                                is SseParseResult.Ignore -> continue
+                                is SseParseResult.Done -> break
+                                is SseParseResult.Error -> return@coroutineScope OnlineChatOutcome.Error(parsed.reason)
+                                is SseParseResult.Delta -> {
+                                    if (!parsed.model.isNullOrBlank()) modelUsed = parsed.model
+                                    if (parsed.totalTokens != null && parsed.totalTokens > 0) {
+                                        totalTokens = parsed.totalTokens
+                                    }
+                                    if (!parsed.text.isNullOrEmpty()) {
+                                        currentCoroutineContext().ensureActive()
+                                        accumulated.append(parsed.text)
+                                        onToken(parsed.text)
+                                    }
                                 }
                             }
                         }
                     }
-                }
 
-                val finalContent = accumulated.toString().trim()
-                if (finalContent.isEmpty()) {
-                    return@withContext OnlineChatOutcome.Error("Server returned an empty streaming reply.")
-                }
-                OnlineChatOutcome.Success(
-                    content = finalContent,
-                    modelUsed = modelUsed,
-                    totalTokens = totalTokens,
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IOException) {
-            if (isConnectivityFailure(e)) {
-                OnlineChatOutcome.FallbackToOffline(
-                    "Could not reach ${urlCheck.host} — using your offline model instead."
-                )
-            } else {
-                OnlineChatOutcome.Error(
-                    reason = friendlyNetworkError(e),
-                    statusCode = 0,
-                    isRecoverableWithFallback = true,
-                )
-            }
-        } catch (e: Exception) {
-            OnlineChatOutcome.Error(e.message ?: "Could not read the streaming online reply.")
-        }
-    }
-
-    suspend fun generateImage(
-        config: OnlineApiConfig,
-        apiKey: String,
-        prompt: String,
-        size: String = OnlineApiLimits.DEFAULT_IMAGE_SIZE,
-    ): OnlineImageOutcome = withContext(Dispatchers.IO) {
-        val cleanPrompt = prompt.trim()
-        if (cleanPrompt.isEmpty()) {
-            return@withContext OnlineImageOutcome.Error("Enter an image description first.")
-        }
-        if (cleanPrompt.length > OnlineApiLimits.MAX_IMAGE_PROMPT_CHARS) {
-            return@withContext OnlineImageOutcome.Error("Prompt is too long (max ${OnlineApiLimits.MAX_IMAGE_PROMPT_CHARS} characters).")
-        }
-        val urlCheck = OnlineUrlValidator.validateHttpsBaseUrl(config.baseUrl)
-        if (urlCheck !is BaseUrlValidationResult.Valid) {
-            return@withContext OnlineImageOutcome.Error((urlCheck as BaseUrlValidationResult.Invalid).reason)
-        }
-        val cleanKey = apiKey.trim()
-        if (cleanKey.isEmpty()) {
-            return@withContext OnlineImageOutcome.Error("No API key saved. Add one in Settings → Online AI (API).")
-        }
-        if (!connectivityChecker.hasInternet()) {
-            return@withContext OnlineImageOutcome.Offline()
-        }
-
-        val jsonBody = OnlineJsonCodec.encodeImageRequest(
-            model = config.imageModel,
-            prompt = cleanPrompt,
-            size = size,
-        )
-        val request = Request.Builder()
-            .url("${urlCheck.normalizedUrl}/images/generations")
-            .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
-            .header("Authorization", "Bearer $cleanKey")
-            .header("Accept", "application/json")
-            .build()
-
-        try {
-            imageHttpClient.newCall(request).awaitCancellable().use { resp ->
-                val rawBytes = readBodyCapped(resp.body, OnlineApiLimits.MAX_IMAGE_JSON_BYTES)
-                val bodyText = rawBytes.toString(Charsets.UTF_8)
-                if (!resp.isSuccessful) {
-                    return@withContext OnlineImageOutcome.Error(
-                        formatHttpError(resp.code, rawBytes, "Image generation failed"),
+                    currentCoroutineContext().ensureActive()
+                    val finalContent = accumulated.toString().trim()
+                    if (finalContent.isEmpty()) {
+                        return@coroutineScope OnlineChatOutcome.Error("Server returned an empty streaming reply.")
+                    }
+                    OnlineChatOutcome.Success(
+                        content = finalContent,
+                        modelUsed = modelUsed,
+                        totalTokens = totalTokens,
                     )
                 }
-                when (val parsed = parseImageGenerationResponse(bodyText)) {
-                    is ParsedImageResponse.Base64Bytes -> {
-                        val format = detectImageFormat(parsed.bytes)
-                            ?: return@withContext OnlineImageOutcome.Error("API returned unrecognized image data.")
-                        OnlineImageOutcome.Success(
-                            imageBytes = parsed.bytes,
-                            mimeType = format.first,
-                            fileExtension = format.second,
-                            revisedPrompt = parsed.revisedPrompt,
-                            modelUsed = config.imageModel,
-                        )
-                    }
-                    is ParsedImageResponse.RemoteHttpsUrl -> {
-                        downloadImageBytesHttps(parsed.url, parsed.revisedPrompt, config.imageModel)
-                    }
-                    is ParsedImageResponse.Error -> {
-                        OnlineImageOutcome.Error(parsed.reason)
-                    }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: IOException) {
+                if (call.isCanceled() || !currentCoroutineContext().isActive) {
+                    throw CancellationException("Online streaming reply cancelled.", e)
                 }
+                if (isConnectivityFailure(e)) {
+                    OnlineChatOutcome.FallbackToOffline(
+                        "Could not reach ${urlCheck.host} — using your offline model instead."
+                    )
+                } else {
+                    OnlineChatOutcome.Error(
+                        reason = friendlyNetworkError(e),
+                        statusCode = 0,
+                        isRecoverableWithFallback = true,
+                    )
+                }
+            } catch (e: Exception) {
+                if (call.isCanceled() || !currentCoroutineContext().isActive) {
+                    throw CancellationException("Online streaming reply cancelled.", e)
+                }
+                OnlineChatOutcome.Error(e.message ?: "Could not read the streaming online reply.")
+            } finally {
+                streamCompleted.set(true)
+                cancelWatcher.cancel()
+                activeResponseRef.set(null)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IOException) {
-            if (isConnectivityFailure(e)) {
-                OnlineImageOutcome.Offline()
-            } else {
-                OnlineImageOutcome.Error(friendlyNetworkError(e))
-            }
-        } catch (e: Exception) {
-            OnlineImageOutcome.Error(e.message ?: "Image generation failed.")
         }
     }
 
-    suspend fun synthesizeSpeech(
-        config: OnlineTtsConfig,
+
+
+    suspend fun synthesizeGoogleTts(
         apiKey: String,
         text: String,
         speedPercent: Int = 100,
+        voiceName: String = OnlineTtsLimits.DEFAULT_GOOGLE_VOICE,
+        endpointUrl: String = OnlineTtsLimits.GOOGLE_TTS_ENDPOINT,
     ): OnlineTtsOutcome = withContext(Dispatchers.IO) {
         val cleanText = text.trim()
         if (cleanText.isEmpty()) {
@@ -409,10 +369,10 @@ class OnlineApiClient(
             SensitiveDataGuard.isSecretAssignment(cleanText)
         ) {
             return@withContext OnlineTtsOutcome.Error(
-                "Blocked Online TTS: text appears to contain sensitive data. Using local voice instead."
+                "Blocked Online TTS: text appears to contain sensitive data. Using Android TTS instead."
             )
         }
-        val urlCheck = OnlineUrlValidator.validateHttpsBaseUrl(config.baseUrl)
+        val urlCheck = OnlineUrlValidator.validateHttpsBaseUrl(endpointUrl)
         if (urlCheck !is BaseUrlValidationResult.Valid) {
             return@withContext OnlineTtsOutcome.Error((urlCheck as BaseUrlValidationResult.Invalid).reason)
         }
@@ -424,74 +384,56 @@ class OnlineApiClient(
             return@withContext OnlineTtsOutcome.Error("No internet connection for Online TTS.")
         }
 
+        val cleanVoice = voiceName.trim().ifBlank { OnlineTtsLimits.DEFAULT_GOOGLE_VOICE }
+        val langParts = cleanVoice.split("-")
+        val languageCode = if (langParts.size >= 2) "${langParts[0]}-${langParts[1]}" else "en-US"
         val cappedText = cleanText.take(OnlineTtsLimits.MAX_TTS_INPUT_CHARS)
         val speedFactor = (speedPercent.coerceIn(50, 200)) / 100f
-        val jsonBody = OnlineJsonCodec.encodeSpeechRequest(
-            model = config.model,
-            voice = config.voice,
-            input = cappedText,
-            speed = speedFactor,
+        val jsonBody = OnlineJsonCodec.encodeGoogleTtsRequest(
+            text = cappedText,
+            languageCode = languageCode,
+            voiceName = cleanVoice,
+            ssmlGender = "NEUTRAL",
+            speakingRate = speedFactor,
         )
         val request = Request.Builder()
-            .url("${urlCheck.normalizedUrl}/audio/speech")
+            .url(urlCheck.normalizedUrl)
             .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
-            .header("Authorization", "Bearer $cleanKey")
-            .header("Accept", "audio/mpeg, audio/*")
+            .header("X-Goog-Api-Key", cleanKey)
+            .header("Accept", "application/json")
             .build()
 
         try {
             chatHttpClient.newCall(request).awaitCancellable().use { resp ->
-                val rawBytes = readBodyCapped(resp.body, OnlineTtsLimits.MAX_TTS_AUDIO_BYTES)
+                val rawBody = readBodyCapped(resp.body, OnlineTtsLimits.MAX_TTS_AUDIO_BYTES)
                 if (!resp.isSuccessful) {
                     return@withContext OnlineTtsOutcome.Error(
-                        formatHttpError(resp.code, rawBytes, "Online TTS failed")
+                        formatHttpError(resp.code, rawBody, "Google Cloud TTS failed")
                     )
                 }
-                if (rawBytes.isEmpty()) {
-                    return@withContext OnlineTtsOutcome.Error("Online TTS returned empty audio.")
+                val jsonText = rawBody.toString(Charsets.UTF_8)
+                val parsedMap = OnlineJsonCodec.parse(jsonText) as? Map<*, *>
+                    ?: return@withContext OnlineTtsOutcome.Error("Invalid TTS response JSON.")
+                val audioContentB64 = parsedMap["audioContent"] as? String
+                    ?: return@withContext OnlineTtsOutcome.Error("Server did not return audioContent.")
+                val bytes = decodeBase64OrNull(audioContentB64)
+                    ?: return@withContext OnlineTtsOutcome.Error("Could not decode audioContent base64.")
+                if (bytes.isEmpty()) {
+                    return@withContext OnlineTtsOutcome.Error("Google Cloud TTS returned empty audio.")
                 }
-                val mime = resp.header("Content-Type")?.substringBefore(';')?.trim()
-                    ?.takeIf { it.startsWith("audio/") } ?: "audio/mpeg"
-                OnlineTtsOutcome.Success(audioBytes = rawBytes, mimeType = mime)
+                OnlineTtsOutcome.Success(audioBytes = bytes, mimeType = "audio/mp3")
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
             OnlineTtsOutcome.Error(friendlyNetworkError(e))
         } catch (e: Exception) {
-            OnlineTtsOutcome.Error(e.message ?: "Online TTS failed.")
+            OnlineTtsOutcome.Error(e.message ?: "Google Cloud TTS failed.")
         }
     }
 
-    private suspend fun downloadImageBytesHttps(
-        imageUrl: String,
-        revisedPrompt: String?,
-        modelUsed: String,
-    ): OnlineImageOutcome {
-        if (!OnlineUrlValidator.isValidHttpsUrl(imageUrl)) {
-            return OnlineImageOutcome.Error("Image URL was blocked because it is not HTTPS.")
-        }
-        // Intentionally do NOT attach the API Authorization header when fetching a returned image URL.
-        val req = Request.Builder()
-            .url(imageUrl)
-            .get()
-            .build()
-        return imageHttpClient.newCall(req).awaitCancellable().use { resp ->
-            if (!resp.isSuccessful) {
-                return@use OnlineImageOutcome.Error("Could not download generated image (HTTP ${resp.code}).")
-            }
-            val bytes = readBodyCapped(resp.body, OnlineApiLimits.MAX_IMAGE_BINARY_BYTES)
-            val format = detectImageFormat(bytes)
-                ?: return@use OnlineImageOutcome.Error("Downloaded file is not a supported PNG, JPEG, or WebP image.")
-            OnlineImageOutcome.Success(
-                imageBytes = bytes,
-                mimeType = format.first,
-                fileExtension = format.second,
-                revisedPrompt = revisedPrompt,
-                modelUsed = modelUsed,
-            )
-        }
-    }
+
+
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -635,73 +577,7 @@ class OnlineApiClient(
             )
         }
 
-        @Suppress("UNCHECKED_CAST")
-        fun parseImageGenerationResponse(jsonText: String): ParsedImageResponse {
-            val root = runCatching { OnlineJsonCodec.parse(jsonText) as? Map<String, Any?> }.getOrNull()
-                ?: return ParsedImageResponse.Error("Server returned invalid image response JSON.")
 
-            extractErrorMessage(root)?.let { return ParsedImageResponse.Error(it) }
-
-            val data = root["data"] as? List<Any?>
-            val first = data?.firstOrNull() as? Map<String, Any?>
-                ?: return ParsedImageResponse.Error("Server did not return an image.")
-            val revised = (first["revised_prompt"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
-
-            val b64 = (first["b64_json"] as? String)?.trim()
-            if (!b64.isNullOrEmpty()) {
-                val decoded = decodeBase64OrNull(b64)
-                    ?: return ParsedImageResponse.Error("Could not decode base64 image data.")
-                if (decoded.size.toLong() > OnlineApiLimits.MAX_IMAGE_BINARY_BYTES) {
-                    return ParsedImageResponse.Error("Generated image exceeded size limit.")
-                }
-                return ParsedImageResponse.Base64Bytes(decoded, revised)
-            }
-
-            val url = (first["url"] as? String)?.trim()
-            if (!url.isNullOrEmpty()) {
-                if (!OnlineUrlValidator.isValidHttpsUrl(url)) {
-                    return ParsedImageResponse.Error("API returned a non-HTTPS image URL, which was blocked.")
-                }
-                return ParsedImageResponse.RemoteHttpsUrl(url, revised)
-            }
-
-            return ParsedImageResponse.Error("API response contained neither image bytes nor an HTTPS URL.")
-        }
-
-        /**
-         * Validates PNG, JPEG, or WebP magic bytes and returns `(mimeType, extension)`.
-         */
-        fun detectImageFormat(bytes: ByteArray): Pair<String, String>? {
-            if (bytes.size < 12) return null
-            // PNG: 89 50 4E 47 0D 0A 1A 0A
-            if (bytes[0] == 0x89.toByte() &&
-                bytes[1] == 0x50.toByte() &&
-                bytes[2] == 0x4E.toByte() &&
-                bytes[3] == 0x47.toByte()
-            ) {
-                return "image/png" to "png"
-            }
-            // JPEG: FF D8 FF
-            if (bytes[0] == 0xFF.toByte() &&
-                bytes[1] == 0xD8.toByte() &&
-                bytes[2] == 0xFF.toByte()
-            ) {
-                return "image/jpeg" to "jpg"
-            }
-            // WebP: RIFF....WEBP
-            if (bytes[0] == 'R'.code.toByte() &&
-                bytes[1] == 'I'.code.toByte() &&
-                bytes[2] == 'F'.code.toByte() &&
-                bytes[3] == 'F'.code.toByte() &&
-                bytes[8] == 'W'.code.toByte() &&
-                bytes[9] == 'E'.code.toByte() &&
-                bytes[10] == 'B'.code.toByte() &&
-                bytes[11] == 'P'.code.toByte()
-            ) {
-                return "image/webp" to "webp"
-            }
-            return null
-        }
 
         @Suppress("UNCHECKED_CAST")
         private fun extractErrorMessage(root: Map<String, Any?>): String? {

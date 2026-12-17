@@ -56,7 +56,6 @@ internal fun ChatActionChipsRow(
     onSetRouteChatOnline: (Boolean) -> Unit,
     onRequestOnlineConsent: () -> Unit,
     onOpenPersonaDialog: () -> Unit,
-    onOpenGenerateImageDialog: () -> Unit,
     onOpenFilesDialog: () -> Unit,
     onSavePdf: (PdfExportDocument) -> Unit,
     onSharePdf: (PdfExportDocument) -> Unit,
@@ -99,19 +98,28 @@ internal fun ChatActionChipsRow(
             label = { Text("Manage") },
             modifier = Modifier.testTag("chat_open_memory_chip"),
         )
+        val isChatOffline = state.offlineOnly || !state.routeChatOnline
         FilterChip(
-            selected = state.useWebSearchForNextMessage,
+            selected = !isChatOffline && state.useWebSearchForNextMessage,
+            enabled = !isChatOffline,
             onClick = {
+                if (isChatOffline) return@FilterChip
                 if (state.useWebSearchForNextMessage) {
                     onSetUseWebSearchForNextMessage(false)
-                } else if (state.offlineOnly || !state.webSearchEnabled) {
+                } else if (!state.webSearchEnabled) {
                     onShowWebSearchConfirm()
                 } else {
                     onSetUseWebSearchForNextMessage(true)
                 }
             },
             label = {
-                Text(if (state.useWebSearchForNextMessage) "Web (next)" else "Web")
+                Text(
+                    when {
+                        isChatOffline -> "Web off"
+                        state.useWebSearchForNextMessage -> "Web (next)"
+                        else -> "Web"
+                    }
+                )
             },
             leadingIcon = {
                 Icon(
@@ -160,20 +168,6 @@ internal fun ChatActionChipsRow(
             onClick = onOpenPersonaDialog,
             label = { Text("Persona") },
             modifier = Modifier.testTag("chat_persona_chip"),
-        )
-        FilterChip(
-            selected = state.isGeneratingImage,
-            enabled = !state.isGeneratingImage,
-            onClick = onOpenGenerateImageDialog,
-            label = { Text(if (state.isGeneratingImage) "Generating..." else "Image") },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Outlined.Image,
-                    contentDescription = null,
-                    modifier = Modifier.size(ChatSpacing.ActionIconSize),
-                )
-            },
-            modifier = Modifier.testTag("chat_generate_image_chip"),
         )
         if (state.activeMessages.isNotEmpty()) {
             Box {
@@ -229,7 +223,12 @@ internal fun ChatActionChipsRow(
                             onShowSaveChatPdfMenuChange(false)
                             val md = onExportChatAsMarkdown()
                             if (md.isNotBlank()) {
-                                onShareChatText(md, "palm_chat_export.md", "text/markdown", "Share Markdown chat")
+                                onShareChatText(
+                                    md,
+                                    com.example.chat.ChatTextExporter.MARKDOWN_FILENAME,
+                                    com.example.chat.ChatTextExporter.MARKDOWN_MIME_TYPE,
+                                    "Share Markdown chat",
+                                )
                             }
                         },
                         modifier = Modifier.testTag("chat_export_markdown_option"),
@@ -241,7 +240,12 @@ internal fun ChatActionChipsRow(
                             onShowSaveChatPdfMenuChange(false)
                             val json = onExportChatAsJson()
                             if (json.isNotBlank()) {
-                                onShareChatText(json, "palm_chat_export.json", "application/json", "Share JSON chat")
+                                onShareChatText(
+                                    json,
+                                    com.example.chat.ChatTextExporter.JSON_FILENAME,
+                                    com.example.chat.ChatTextExporter.JSON_MIME_TYPE,
+                                    "Share JSON chat",
+                                )
                             }
                         },
                         modifier = Modifier.testTag("chat_export_json_option"),
@@ -250,10 +254,16 @@ internal fun ChatActionChipsRow(
             }
         }
         if (userAttachedFiles.isNotEmpty()) {
+            val hasPendingFiles = userAttachedFiles.any { it.id in state.pendingAttachmentIds }
             FilterChip(
-                selected = true,
+                selected = hasPendingFiles,
                 onClick = onOpenFilesDialog,
-                label = { Text("Files (${userAttachedFiles.size})") },
+                label = {
+                    Text(
+                        if (hasPendingFiles) "Files (${userAttachedFiles.size} pending)"
+                        else "Files (${userAttachedFiles.size})"
+                    )
+                },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.AttachFile,

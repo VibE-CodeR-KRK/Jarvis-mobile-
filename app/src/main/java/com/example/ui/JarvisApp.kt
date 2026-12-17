@@ -198,7 +198,6 @@ fun JarvisApp(
                         onOpenVoice = { navController.navigate(JarvisRoutes.VOICE) },
                         onSetRouteChatOnline = viewModel::setRouteChatOnline,
                         onAcknowledgeOnlineConsent = viewModel::acknowledgeOnlineConsent,
-                        onGenerateImage = viewModel::generateImageFromPrompt,
                         onShowNotice = { notice ->
                             appScope.launch { snackbarHostState.showSnackbar(notice) }
                         },
@@ -207,15 +206,12 @@ fun JarvisApp(
                         onDeleteProviderKey = viewModel::deleteProviderKey,
                         onRemoveCustomProvider = viewModel::removeCustomProvider,
                         getMaskedProviderKey = viewModel::getMaskedProviderKey,
-                        onSaveImageProviderConfig = viewModel::saveImageProviderConfig,
-                        getMaskedImageKey = viewModel::getMaskedImageKey,
                         onSetPersonaPreset = viewModel::setPersonaPreset,
                         onExportChatAsMarkdown = viewModel::exportCurrentChatAsMarkdown,
                         onExportChatAsJson = viewModel::exportCurrentChatAsJson,
                         onShareChatText = viewModel::shareChatText,
                         onAcceptFallbackOffer = viewModel::acceptFallbackOffer,
                         onDismissFallbackOffer = viewModel::dismissFallbackOffer,
-                        onStopWakeWord = { viewModel.setWakeWordEnabled(false) },
                     )
                 }
 
@@ -274,16 +270,10 @@ fun JarvisApp(
                         onPermissionChanged = viewModel::refreshOsPermissions,
                         onSpeakOffline = viewModel::speakLastAssistantMessage,
                         onStopSpeaking = viewModel::stopSpeaking,
-                        onWakeWordClick = viewModel::notifyWakeWordUnsupported,
                         onSendTranscriptToChat = { transcript ->
                             navigateTopLevel(JarvisRoutes.CHAT)
                             viewModel.sendPrompt(transcript)
                         },
-                        onSelectTtsVoice = viewModel::selectTtsVoice,
-                        onDownloadPiperVoice = viewModel::downloadPiperVoice,
-                        onDeletePiperVoice = viewModel::deletePiperVoice,
-                        onSetWakeWordEnabled = viewModel::setWakeWordEnabled,
-                        onAcknowledgeWakeWordConsent = viewModel::acknowledgeWakeWordConsent,
                         onSetSpeechSpeedPercent = viewModel::setSpeechSpeedPercent,
                         onSaveOnlineTtsConfig = viewModel::saveOnlineTtsConfig,
                         onDeleteOnlineTtsKey = viewModel::deleteOnlineTtsKey,

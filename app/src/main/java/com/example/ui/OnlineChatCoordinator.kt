@@ -74,12 +74,45 @@ object OnlineChatCoordinator {
         providerSupportsWebSearch: Boolean = true,
     ): Boolean {
         if (isSummaryRequest) return false
+        if (offlineOnly) return false
         if (!providerSupportsWebSearch) return false
         if (WebSearchTriggers.isPersonalOrChatMeta(prompt)) return false
         if (useWebSearchForNextMessage) return true
-        if ((webSearchEnabled || !offlineOnly) && WebSearchTriggers.needsCurrentInfo(prompt)) return true
+        if (webSearchEnabled && WebSearchTriggers.needsCurrentInfo(prompt)) return true
         return false
     }
+
+    /**
+     * Web search must never run when the chat is in offline mode (`offlineOnly` or local model chat).
+     */
+    fun shouldSearchWebLocal(
+        offlineOnly: Boolean,
+        routeChatOnline: Boolean,
+        useWebSearchForNextMessage: Boolean,
+        isSummaryRequest: Boolean,
+    ): Boolean {
+        if (offlineOnly || !routeChatOnline || isSummaryRequest) return false
+        return useWebSearchForNextMessage
+    }
+
+    /**
+     * Returns only the attachment IDs explicitly queued for the current turn, or null when none are queued.
+     * Prevents prior conversation attachments from leaking into later turns.
+     */
+    fun selectAttachmentIdsForTurn(pendingAttachmentIds: Set<String>): Set<String>? =
+        pendingAttachmentIds.takeIf { it.isNotEmpty() }
+
+    fun isWebSearchAllowedForSend(
+        shouldSearchWeb: Boolean,
+        providerSupportsWebSearch: Boolean,
+    ): Boolean = shouldSearchWeb && providerSupportsWebSearch
+
+    fun isWebSearchAvailableForPrompt(
+        webSearchEnabled: Boolean,
+        useWebSearchForNextMessage: Boolean,
+        providerSupportsWebSearch: Boolean,
+        offlineOnly: Boolean = false,
+    ): Boolean = !offlineOnly && (webSearchEnabled || useWebSearchForNextMessage) && providerSupportsWebSearch
 
     fun formatWebSearchContext(webSearchContext: WebSearchPromptContext?): String {
         if (webSearchContext == null || webSearchContext.results.isEmpty()) return ""

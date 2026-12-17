@@ -72,7 +72,6 @@ data class PermissionModule(
 
 enum class OfflineSpeechEngine(val label: String, val footprintMb: Int) {
     WHISPER_CPP_TINY("whisper.cpp (tiny.en INT8)", 78),
-    SHERPA_ONNX_ZIPFORMER("Sherpa-ONNX Zipformer", 64),
     ANDROID_OFFLINE_STT("Android On-Device Recognizer", 0),
 }
 
@@ -80,7 +79,6 @@ data class VoiceAssistantState(
     val isListening: Boolean = false,
     val isSpeaking: Boolean = false,
     val isPushToTalkMode: Boolean = true,
-    val wakeWordEnabled: Boolean = false,
     val selectedSttEngine: OfflineSpeechEngine = OfflineSpeechEngine.ANDROID_OFFLINE_STT,
     val ttsVoiceLabel: String = "Android Offline TTS",
     val statusMessage: String = "Tap Push-to-Talk to run on-device speech recognition.",

@@ -33,7 +33,7 @@ import kotlin.math.roundToInt
  * conjuncts and matras), bidi handling, and emoji fallback font rendering.
  */
 object ChatPdfExporter {
-    private const val SHARE_CACHE_DIR = "exports"
+    internal const val SHARE_CACHE_DIR = "exports"
     private const val STALE_EXPORT_MAX_AGE_MS = 60L * 60L * 1000L // 1 hour
 
     // Crisp print-friendly light palette

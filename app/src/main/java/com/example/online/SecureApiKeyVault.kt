@@ -182,7 +182,6 @@ class ApiKeyVault(
 
     companion object {
         const val DEFAULT_SLOT = "default"
-        const val IMAGE_SLOT = "image_generation"
         const val TTS_SLOT = "online_tts"
         private const val KEY_IV = "api_key_iv"
         private const val KEY_CIPHERTEXT = "api_key_ct"

@@ -42,8 +42,6 @@ class JarvisApplication : Application() {
         private set
     lateinit var onlineApiClient: com.example.online.OnlineApiClient
         private set
-    lateinit var piperVoiceManager: com.example.voice.PiperVoiceManager
-        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -79,7 +77,6 @@ class JarvisApplication : Application() {
         onlineApiClient = com.example.online.OnlineApiClient(
             connectivityChecker = com.example.online.AndroidConnectivityChecker(this),
         )
-        piperVoiceManager = com.example.voice.PiperVoiceManager(this)
     }
 
     override fun onTrimMemory(level: Int) {

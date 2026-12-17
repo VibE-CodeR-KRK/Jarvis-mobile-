@@ -4,7 +4,6 @@ import com.example.memory.SensitiveDataGuard
 import com.example.search.WebSearchClient
 import com.example.ui.OnlineChatCoordinator
 import com.example.ui.OnlineSendGate
-import com.example.voice.WakeWordListenerController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -104,60 +103,4 @@ class Round3FixesTest {
         }
     }
 
-    @Test
-    fun wakeWord_requiresConsentOnceAndShowsExactUnavailableMessage() {
-        // Dialog is required only until consent is acknowledged
-        assertTrue(WakeWordListenerController.shouldShowConsentDialog(consentAcknowledged = false))
-        assertFalse(WakeWordListenerController.shouldShowConsentDialog(consentAcknowledged = true))
-
-        val controller = WakeWordListenerController()
-
-        // Without consent, refuse to enable even when STT and mic are available
-        assertFalse(
-            controller.start(
-                hasMicPermission = true,
-                isOnDeviceSttAvailable = true,
-                consentAcknowledged = false,
-            )
-        )
-        assertFalse(controller.state.value.isEnabled)
-        assertFalse(controller.state.value.isActivelyListening)
-        assertEquals(WakeWordListenerController.CONSENT_REQUIRED_MESSAGE, controller.state.value.statusNote)
-
-        // With consent, but without on-device STT (e.g. Mi 10T), keep toggle off with exact message
-        assertFalse(
-            controller.start(
-                hasMicPermission = true,
-                isOnDeviceSttAvailable = false,
-                consentAcknowledged = true,
-            )
-        )
-        assertFalse(controller.state.value.isEnabled)
-        assertFalse(controller.state.value.isActivelyListening)
-        assertEquals(
-            "Wake word needs on-device speech recognition, which this device does not have",
-            controller.state.value.statusNote,
-        )
-
-        // With consent and on-device STT, but no mic permission, keep toggle off
-        assertFalse(
-            controller.start(
-                hasMicPermission = false,
-                isOnDeviceSttAvailable = true,
-                consentAcknowledged = true,
-            )
-        )
-        assertFalse(controller.state.value.isEnabled)
-
-        // With consent, on-device STT, and mic permission, enable cleanly
-        assertTrue(
-            controller.start(
-                hasMicPermission = true,
-                isOnDeviceSttAvailable = true,
-                consentAcknowledged = true,
-            )
-        )
-        assertTrue(controller.state.value.isEnabled)
-        assertTrue(controller.state.value.isActivelyListening)
-    }
 }

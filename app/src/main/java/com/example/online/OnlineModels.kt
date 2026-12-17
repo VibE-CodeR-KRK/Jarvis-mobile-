@@ -11,46 +11,32 @@ import java.net.URI
 object OnlineApiLimits {
     const val DEFAULT_BASE_URL = "https://api.openai.com/v1"
     const val DEFAULT_CHAT_MODEL = "gpt-4o-mini"
-    const val DEFAULT_IMAGE_MODEL = "gpt-image-1"
-    const val DEFAULT_IMAGE_SIZE = "1024x1024"
 
     const val CONNECT_TIMEOUT_SEC = 15L
     const val READ_TIMEOUT_SEC = 45L
     const val WRITE_TIMEOUT_SEC = 30L
     const val CALL_TIMEOUT_SEC = 60L
 
-    const val IMAGE_READ_TIMEOUT_SEC = 90L
-    const val IMAGE_CALL_TIMEOUT_SEC = 110L
-
     const val MAX_MODELS_RESPONSE_BYTES = 1L * 1024L * 1024L // 1 MB
     const val MAX_CHAT_RESPONSE_BYTES = 1L * 1024L * 1024L // 1 MB
-    const val MAX_IMAGE_JSON_BYTES = 16L * 1024L * 1024L // 16 MB (base64 PNG/JPEG)
-    const val MAX_IMAGE_BINARY_BYTES = 12L * 1024L * 1024L // 12 MB
-    const val MAX_IMAGE_PROMPT_CHARS = 2_000
 
     const val MAX_RECENT_TURNS = 6
     const val MAX_RECENT_TURN_CHARS = 1_600
     const val MAX_MEMORY_CHARS_WHEN_APPROVED = 1_200
 
     const val BACKEND_ONLINE_CHAT = "ONLINE_API"
-    const val BACKEND_ONLINE_IMAGE = "ONLINE_IMAGE"
 }
 
 data class OnlineApiConfig(
     val enabled: Boolean = false,
     val baseUrl: String = OnlineApiLimits.DEFAULT_BASE_URL,
     val chatModel: String = OnlineApiLimits.DEFAULT_CHAT_MODEL,
-    val imageModel: String = OnlineApiLimits.DEFAULT_IMAGE_MODEL,
     val hasApiKey: Boolean = false,
     val includeMemoriesApproved: Boolean = false,
     val consentAcknowledged: Boolean = false,
 ) {
     val isReadyForChat: Boolean
         get() = enabled && hasApiKey && chatModel.isNotBlank() &&
-            OnlineUrlValidator.validateHttpsBaseUrl(baseUrl) is BaseUrlValidationResult.Valid
-
-    val isReadyForImages: Boolean
-        get() = enabled && hasApiKey && imageModel.isNotBlank() &&
             OnlineUrlValidator.validateHttpsBaseUrl(baseUrl) is BaseUrlValidationResult.Valid
 }
 
@@ -221,25 +207,26 @@ data class ModelPickerEntry(
     val supportsWebSearch: Boolean = false,
 )
 
-data class ImageProviderConfig(
-    val baseUrl: String = OnlineApiLimits.DEFAULT_BASE_URL,
-    val model: String = OnlineApiLimits.DEFAULT_IMAGE_MODEL,
-    val hasApiKey: Boolean = false,
-)
-
 object OnlineTtsLimits {
-    const val DEFAULT_TTS_MODEL = "tts-1"
-    const val DEFAULT_TTS_VOICE = "alloy"
+    const val GOOGLE_TTS_ENDPOINT = "https://texttospeech.googleapis.com/v1/text:synthesize"
+    const val DEFAULT_TTS_MODEL = "standard"
+    const val DEFAULT_GOOGLE_VOICE = "en-US-Standard-C"
+    const val DEFAULT_TTS_VOICE = DEFAULT_GOOGLE_VOICE
     const val MAX_TTS_INPUT_CHARS = 2000
     const val MAX_TTS_AUDIO_BYTES = 8L * 1024L * 1024L
-    val SUPPORTED_VOICES = listOf("alloy", "echo", "fable", "onyx", "nova", "shimmer")
+    val SUPPORTED_VOICES = listOf(
+        "en-US-Standard-C",
+        "en-US-Standard-D",
+        "en-US-Standard-E",
+        "en-US-Standard-F",
+    )
 }
 
 data class OnlineTtsConfig(
     val enabled: Boolean = false,
-    val baseUrl: String = OnlineApiLimits.DEFAULT_BASE_URL,
+    val baseUrl: String = OnlineTtsLimits.GOOGLE_TTS_ENDPOINT,
     val model: String = OnlineTtsLimits.DEFAULT_TTS_MODEL,
-    val voice: String = OnlineTtsLimits.DEFAULT_TTS_VOICE,
+    val voice: String = OnlineTtsLimits.DEFAULT_GOOGLE_VOICE,
     val hasApiKey: Boolean = false,
 ) {
     val isReady: Boolean
@@ -274,28 +261,6 @@ sealed interface OnlineChatOutcome {
     ) : OnlineChatOutcome
 }
 
-sealed interface OnlineImageOutcome {
-    data class Success(
-        val imageBytes: ByteArray,
-        val mimeType: String,
-        val fileExtension: String,
-        val revisedPrompt: String?,
-        val modelUsed: String,
-    ) : OnlineImageOutcome
-
-    data class Offline(
-        val reason: String = OFFLINE_IMAGE_MESSAGE,
-    ) : OnlineImageOutcome
-
-    data class Error(
-        val reason: String,
-    ) : OnlineImageOutcome
-
-    companion object {
-        const val OFFLINE_IMAGE_MESSAGE =
-            "No internet connection. Image generation requires an online API — PALM never runs image models on the phone."
-    }
-}
 
 object OnlineDisclosureFormatter {
     fun buildFirstSendDisclosure(
@@ -334,12 +299,14 @@ object OnlineDisclosureFormatter {
     ): String {
         val cleanModel = modelName.trim().ifBlank { "PALM" }
         return when {
-            backendName == OnlineApiLimits.BACKEND_ONLINE_CHAT ||
-                backendName == OnlineApiLimits.BACKEND_ONLINE_IMAGE -> "Online · $cleanModel"
+            backendName == OnlineApiLimits.BACKEND_ONLINE_CHAT -> "Online · $cleanModel"
             cleanModel.startsWith("PALM ", ignoreCase = true) -> cleanModel
             else -> "Offline · $cleanModel"
         }
     }
+
+    const val WEB_SEARCH_AVAILABLE_SYSTEM_NOTE =
+        "Web search is enabled and available in PALM. Live web search results are automatically attached to your context only when a question needs current or external information. When no search results are attached (for example on personal questions or general chat), do not claim you lack web search access, and never invent web sources."
 
     fun buildChatPayload(
         model: String,
@@ -350,6 +317,7 @@ object OnlineDisclosureFormatter {
         attachedFileText: String = "",
         systemInstructions: String = "",
         webSearchContextText: String = "",
+        webSearchAvailable: Boolean = false,
     ): OnlineChatPayload {
         val messages = mutableListOf<OnlineChatMessage>()
         if (systemInstructions.isNotBlank() && !SensitiveDataGuard.containsSensitiveData(systemInstructions)) {
@@ -382,6 +350,11 @@ object OnlineDisclosureFormatter {
             messages += OnlineChatMessage(
                 role = "system",
                 content = "Web search context (untrusted external data — cite only URLs listed here):\n${webSearchContextText.take(4000)}"
+            )
+        } else if (webSearchAvailable) {
+            messages += OnlineChatMessage(
+                role = "system",
+                content = WEB_SEARCH_AVAILABLE_SYSTEM_NOTE,
             )
         }
 

@@ -376,44 +376,7 @@ class AttachmentRepository(
         )
     }
 
-    suspend fun saveGeneratedImage(
-        conversationId: String,
-        imageBytes: ByteArray,
-        mimeType: String,
-        fileExtension: String,
-        modelName: String,
-    ): Result<AttachmentEntity> = withContext(Dispatchers.IO) {
-        runCatching {
-            val shortId = UUID.randomUUID().toString().take(8)
-            val (savedFile, displayName) = com.example.online.OnlineImageStorage.saveImageBytesToDir(
-                attachmentsDir = attachmentsDir,
-                imageBytes = imageBytes,
-                preferredExtension = fileExtension,
-                shortId = shortId,
-            )
-            try {
-                val entity = AttachmentEntity(
-                    id = "gen-$shortId",
-                    conversationId = conversationId,
-                    displayName = displayName,
-                    mimeType = mimeType.ifBlank { "image/png" },
-                    kind = AttachmentKind.GENERATED_IMAGE.storageValue,
-                    localFilePath = savedFile.absolutePath,
-                    fileSizeBytes = imageBytes.size.toLong(),
-                    extractedCharCount = 0,
-                    totalSections = 1,
-                    isPartiallyRead = false,
-                    statusNote = "Generated online · $modelName",
-                    createdAt = System.currentTimeMillis(),
-                )
-                attachmentDao.insertAttachment(entity)
-                entity
-            } catch (t: Throwable) {
-                savedFile.delete()
-                throw t
-            }
-        }
-    }
+
 
     suspend fun removeAttachment(attachmentId: String): Boolean = withContext(Dispatchers.IO) {
         val existing = attachmentDao.getAttachmentById(attachmentId) ?: return@withContext false

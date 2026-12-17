@@ -12,9 +12,9 @@ import com.example.search.WebSearchResult
 import com.example.search.WebSearchTriggers
 import com.example.ui.FallbackTarget
 import com.example.ui.OnlineChatCoordinator
+import com.example.online.OnlineTtsLimits
+import com.example.online.OnlineTtsOutcome
 import com.example.ui.OnlineSendGate
-import com.example.voice.PiperVoiceSpeedMath
-import com.example.voice.WakeWordListenerController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -103,7 +103,7 @@ class OnlineFlowIntegrationTest {
         assertTrue(
             OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = "Latest news today",
-                webSearchEnabled = false,
+                webSearchEnabled = true,
                 useWebSearchForNextMessage = false,
                 offlineOnly = false,
                 isSummaryRequest = false,
@@ -224,53 +224,27 @@ class OnlineFlowIntegrationTest {
     }
 
     @Test
-    fun piperSpeedMath_clampsAndInvertsLengthScale() {
-        assertEquals(50, PiperVoiceSpeedMath.clampPercent(10))
-        assertEquals(200, PiperVoiceSpeedMath.clampPercent(500))
-        assertEquals(1.0f, PiperVoiceSpeedMath.percentToSpeedFactor(100), 0.001f)
-        assertEquals(2.0f, PiperVoiceSpeedMath.percentToLengthScale(50), 0.001f)
-        assertEquals(0.5f, PiperVoiceSpeedMath.percentToLengthScale(200), 0.001f)
-    }
-
-    @Test
-    fun wakeWordController_refusesWithoutPermissionOrOnDeviceSttAndMatchesWhenActive() {
-        val controller = WakeWordListenerController()
-        assertFalse(controller.start(hasMicPermission = false, isOnDeviceSttAvailable = true))
-        assertFalse(controller.state.value.isActivelyListening)
-
-        assertFalse(controller.start(hasMicPermission = true, isOnDeviceSttAvailable = false))
-        assertFalse(controller.state.value.isActivelyListening)
-
-        assertTrue(controller.start(hasMicPermission = true, isOnDeviceSttAvailable = true))
-        assertTrue(controller.state.value.isActivelyListening)
-        assertTrue(controller.processTranscript("Hey PALM, open notes"))
-        assertEquals("Hey PALM, open notes", controller.state.value.lastDetectedPhrase)
-
-        controller.stop()
-        assertFalse(controller.state.value.isActivelyListening)
-        assertFalse(controller.processTranscript("Hey PALM"))
-    }
-
-    @Test
-    fun speechRequestEncoding_clampsSpeedAndEncodesFields() {
-        val slowJson = OnlineJsonCodec.encodeSpeechRequest(
-            model = "tts-1",
-            voice = "nova",
-            input = "Hello PALM",
-            speed = 0.2f,
+    fun googleTtsRequestEncoding_clampsSpeedAndEncodesStandardVoice() {
+        val slowJson = OnlineJsonCodec.encodeGoogleTtsRequest(
+            text = "Hello PALM",
+            languageCode = "en-US",
+            voiceName = "en-US-Standard-C",
+            ssmlGender = "NEUTRAL",
+            speakingRate = 0.2f,
         )
-        assertTrue(slowJson.contains("\"model\":\"tts-1\""))
-        assertTrue(slowJson.contains("\"voice\":\"nova\""))
-        assertTrue(slowJson.contains("\"input\":\"Hello PALM\""))
-        assertTrue(slowJson.contains("\"speed\":0.5"))
+        assertTrue(slowJson.contains("\"text\":\"Hello PALM\""))
+        assertTrue(slowJson.contains("\"languageCode\":\"en-US\""))
+        assertTrue(slowJson.contains("\"name\":\"en-US-Standard-C\""))
+        assertTrue(slowJson.contains("\"audioEncoding\":\"MP3\""))
+        assertTrue(slowJson.contains("\"speakingRate\":0.5"))
 
-        val fastJson = OnlineJsonCodec.encodeSpeechRequest(
-            model = "tts-1",
-            voice = "alloy",
-            input = "Test",
-            speed = 3.0f,
+        val fastJson = OnlineJsonCodec.encodeGoogleTtsRequest(
+            text = "Test",
+            voiceName = "en-US-Standard-D",
+            speakingRate = 3.0f,
         )
-        assertTrue(fastJson.contains("\"speed\":2.0"))
+        assertTrue(fastJson.contains("\"name\":\"en-US-Standard-D\""))
+        assertTrue(fastJson.contains("\"speakingRate\":2.0"))
     }
 
     @Test
@@ -314,12 +288,19 @@ class OnlineFlowIntegrationTest {
     }
 
     @Test
-    fun onlineTtsConfig_requiresOptInKeyHttpsAndModel() {
+    fun onlineTtsConfig_requiresOptInKeyAndHttps() {
         assertFalse(OnlineTtsConfig().isReady)
         assertFalse(OnlineTtsConfig(enabled = true, hasApiKey = false).isReady)
         assertFalse(OnlineTtsConfig(enabled = true, hasApiKey = true, baseUrl = "http://insecure.example/v1").isReady)
         assertFalse(OnlineTtsConfig(enabled = true, hasApiKey = true, model = "  ").isReady)
-        assertTrue(OnlineTtsConfig(enabled = true, hasApiKey = true, baseUrl = "https://api.openai.com/v1", model = "tts-1").isReady)
+        assertTrue(
+            OnlineTtsConfig(
+                enabled = true,
+                hasApiKey = true,
+                baseUrl = OnlineTtsLimits.GOOGLE_TTS_ENDPOINT,
+                voice = OnlineTtsLimits.DEFAULT_GOOGLE_VOICE,
+            ).isReady
+        )
     }
 
     @Test
@@ -417,4 +398,82 @@ class OnlineFlowIntegrationTest {
         assertFalse(turn3.messages.any { it.content.contains("UNIQUE_PALM_DOC_ALPHA_TEXT") })
         assertFalse(turn3.messages.any { it.content.contains("UNIQUE_NEW_FILE_BETA_TEXT") })
     }
+
+    @Test
+    fun googleTtsClient_screensSecretsEnforcesHttpsHandlesOfflineAndDecodesAudio() = kotlinx.coroutines.test.runTest {
+        var networkCalled = false
+        val fakeAudio = byteArrayOf(1, 2, 3, 4, 5)
+        val b64Audio = java.util.Base64.getEncoder().encodeToString(fakeAudio)
+        val mockClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                networkCalled = true
+                val req = chain.request()
+                assertEquals("https://texttospeech.googleapis.com/v1/text:synthesize", req.url.toString())
+                assertEquals("AIzaFakeTtsKey123", req.header("X-Goog-Api-Key"))
+                val bodyJson = """{"audioContent":"$b64Audio"}"""
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(okhttp3.ResponseBody.create(null, bodyJson))
+                    .build()
+            }
+            .build()
+
+        val onlineClient = OnlineApiClient({ true }, mockClient)
+
+        // Secret screening blocks without network call
+        val secretOutcome = onlineClient.synthesizeGoogleTts("AIzaFakeTtsKey123", "my key is sk-test123")
+        assertTrue(secretOutcome is OnlineTtsOutcome.Error)
+        assertTrue((secretOutcome as OnlineTtsOutcome.Error).reason.contains("Android TTS", ignoreCase = true))
+        assertFalse(networkCalled)
+
+        // Non-HTTPS URL blocked without network call
+        val httpOutcome = onlineClient.synthesizeGoogleTts(
+            apiKey = "AIzaFakeTtsKey123",
+            text = "Hello world",
+            endpointUrl = "http://texttospeech.googleapis.com/v1/text:synthesize",
+        )
+        assertTrue(httpOutcome is OnlineTtsOutcome.Error)
+        assertFalse(networkCalled)
+
+        // Offline blocked without network call
+        val offlineClient = OnlineApiClient({ false }, mockClient)
+        val offlineOutcome = offlineClient.synthesizeGoogleTts("AIzaFakeTtsKey123", "Hello world")
+        assertTrue(offlineOutcome is OnlineTtsOutcome.Error)
+        assertFalse(networkCalled)
+
+        // Valid request calls HTTPS endpoint and decodes Base64 MP3 bytes
+        val successOutcome = onlineClient.synthesizeGoogleTts(
+            apiKey = "AIzaFakeTtsKey123",
+            text = "Hello PALM",
+            speedPercent = 125,
+            voiceName = "en-US-Standard-C",
+        )
+        assertTrue(networkCalled)
+        assertTrue(successOutcome is OnlineTtsOutcome.Success)
+        successOutcome as OnlineTtsOutcome.Success
+        assertEquals("audio/mp3", successOutcome.mimeType)
+        assertTrue(fakeAudio.contentEquals(successOutcome.audioBytes))
+
+        // HTTP 401 returns error for Android TTS fallback
+        val errClient = OnlineApiClient(
+            { true },
+            okhttp3.OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(401)
+                        .message("Unauthorized")
+                        .body(okhttp3.ResponseBody.create(null, """{"error":{"message":"Invalid key"}}"""))
+                        .build()
+                }
+                .build(),
+        )
+        val errOutcome = errClient.synthesizeGoogleTts("AIzaBadKey", "Hello")
+        assertTrue(errOutcome is OnlineTtsOutcome.Error)
+    }
 }
+

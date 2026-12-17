@@ -75,9 +75,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val webSearchClient = app.webSearchClient
     private val apiKeyVault = app.apiKeyVault
     private val onlineApiClient = app.onlineApiClient
-    private val piperVoiceManager = app.piperVoiceManager
     private val onlineTtsPlayer = com.example.voice.OnlineTtsPlayer(app)
-    private val wakeWordController = com.example.voice.WakeWordListenerController()
 
     private val uiSlice = MutableStateFlow(ChatAndFilterSlice())
     private val streamingSlice = MutableStateFlow(StreamingSlice())
@@ -195,9 +193,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     private val runtimeAndVaultFlow = combine(
         runtimeManager.isVisionReady,
         apiKeyTick,
-        piperVoiceManager.voices,
-    ) { isVisionReady, _, piperVoices ->
-        Triple(isVisionReady, apiKeyVault.hasApiKey(), piperVoices)
+    ) { isVisionReady, _ ->
+        isVisionReady to apiKeyVault.hasApiKey()
     }
 
     private val stableUiStateFlow = combine(
@@ -205,8 +202,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         systemStateFlow,
         permissionSnapshotFlow,
         runtimeAndVaultFlow,
-    ) { core, sys, perm, visionKeyVoices ->
-        val (isVisionReady, hasOnlineApiKey, piperVoices) = visionKeyVoices
+    ) { core, sys, perm, visionAndKey ->
+        val (isVisionReady, hasOnlineApiKey) = visionAndKey
         val slice = core.slice
         val prefs = core.prefs
         val offlineOnly = prefs[MemoryRepository.PREF_OFFLINE_ONLY]?.toBooleanStrictOrNull() ?: true
@@ -236,22 +233,19 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val customInstructions = prefs[MemoryRepository.PREF_CUSTOM_SYSTEM_INSTRUCTIONS].orEmpty()
         val speechSpeedPercent = (prefs[MemoryRepository.PREF_SPEECH_SPEED_PERCENT]?.toIntOrNull() ?: 100).coerceIn(50, 200)
 
-        val imageProviderConfig = com.example.online.ImageProviderConfig(
-            baseUrl = prefs[MemoryRepository.PREF_IMAGE_GEN_BASE_URL]?.takeIf { it.isNotBlank() }
-                ?: com.example.online.OnlineApiLimits.DEFAULT_BASE_URL,
-            model = prefs[MemoryRepository.PREF_IMAGE_GEN_MODEL]?.takeIf { it.isNotBlank() }
-                ?: com.example.online.OnlineApiLimits.DEFAULT_IMAGE_MODEL,
-            hasApiKey = apiKeyVault.hasApiKey(com.example.online.ApiKeyVault.IMAGE_SLOT),
-        )
+        val savedTtsUrl = prefs[MemoryRepository.PREF_ONLINE_TTS_BASE_URL]?.takeIf {
+            it.isNotBlank() && it != com.example.online.OnlineApiLimits.DEFAULT_BASE_URL
+        } ?: com.example.online.OnlineTtsLimits.GOOGLE_TTS_ENDPOINT
+        val savedTtsVoice = prefs[MemoryRepository.PREF_ONLINE_TTS_VOICE]?.takeIf {
+            it.isNotBlank() && it.contains("-Standard-")
+        } ?: com.example.online.OnlineTtsLimits.DEFAULT_GOOGLE_VOICE
 
         val onlineTtsConfig = com.example.online.OnlineTtsConfig(
             enabled = prefs[MemoryRepository.PREF_ONLINE_TTS_ENABLED]?.toBooleanStrictOrNull() ?: false,
-            baseUrl = prefs[MemoryRepository.PREF_ONLINE_TTS_BASE_URL]?.takeIf { it.isNotBlank() }
-                ?: com.example.online.OnlineApiLimits.DEFAULT_BASE_URL,
+            baseUrl = savedTtsUrl,
             model = prefs[MemoryRepository.PREF_ONLINE_TTS_MODEL]?.takeIf { it.isNotBlank() }
                 ?: com.example.online.OnlineTtsLimits.DEFAULT_TTS_MODEL,
-            voice = prefs[MemoryRepository.PREF_ONLINE_TTS_VOICE]?.takeIf { it.isNotBlank() }
-                ?: com.example.online.OnlineTtsLimits.DEFAULT_TTS_VOICE,
+            voice = savedTtsVoice,
             hasApiKey = apiKeyVault.hasApiKey(com.example.online.ApiKeyVault.TTS_SLOT),
         )
 
@@ -260,7 +254,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             baseUrl = activeProv.baseUrl,
             chatModel = prefs[MemoryRepository.PREF_ONLINE_CHAT_MODEL]?.takeIf { it.isNotBlank() }
                 ?: activeProv.defaultChatModel,
-            imageModel = imageProviderConfig.model,
             hasApiKey = activeProv.hasApiKey,
             includeMemoriesApproved = prefs[MemoryRepository.PREF_ONLINE_INCLUDE_MEMORIES]?.toBooleanStrictOrNull() ?: false,
             consentAcknowledged = prefs[MemoryRepository.PREF_ONLINE_CONSENT_ACK]?.toBooleanStrictOrNull() ?: false,
@@ -339,21 +332,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             routeChatOnline = slice.routeChatOnline && onlineConfig.isReadyForChat,
             isTestingOnlineConnection = slice.isTestingOnlineConnection,
             onlineTestStatus = slice.onlineTestStatus,
-            isGeneratingImage = slice.isGeneratingImage,
-            piperVoices = piperVoices,
-            selectedTtsVoiceId = prefs[MemoryRepository.PREF_SELECTED_TTS_VOICE]?.takeIf { it.isNotBlank() }
-                ?: com.example.voice.PiperVoiceCatalog.VOICE_ID_SYSTEM_TTS,
-            isSherpaRuntimeBundled = piperVoiceManager.isSherpaRuntimeBundled,
             providers = providers,
             activeProviderId = activeProv.id,
-            imageProviderConfig = imageProviderConfig,
             personaPreset = personaPreset,
             customSystemInstructions = customInstructions,
-            wakeWordEnabled = slice.wakeWordEnabled || com.example.voice.WakeWordService.isRunning.value,
-            isWakeWordListening = wakeWordController.state.value.isActivelyListening || com.example.voice.WakeWordService.isRunning.value,
-            wakeWordStatusNote = slice.wakeWordStatusNote,
-            wakeWordConsentAcknowledged = slice.wakeWordConsentAckOverride ||
-                (prefs[MemoryRepository.PREF_WAKE_WORD_CONSENT_ACK]?.toBooleanStrictOrNull() ?: false),
             speechSpeedPercent = speechSpeedPercent,
             onlineTtsConfig = onlineTtsConfig,
             pendingFallbackOffer = slice.pendingFallbackOffer,
@@ -414,17 +396,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             runtimeManager.runtimeNotices.collect { msg ->
                 uiSlice.update { it.copy(runtimeNotice = msg) }
-            }
-        }
-        viewModelScope.launch {
-            combine(
-                com.example.voice.WakeWordService.isRunning,
-                com.example.voice.WakeWordService.statusNote,
-            ) { running, note -> running to note }.collect { (running, note) ->
-                if (!running && wakeWordController.state.value.isActivelyListening) {
-                    wakeWordController.stop()
-                }
-                uiSlice.update { it.copy(wakeWordEnabled = running, wakeWordStatusNote = note) }
             }
         }
         viewModelScope.launch {
@@ -546,7 +517,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             ""
         }
-        val shouldSearchWeb = state.useWebSearchForNextMessage && summaryPlanHintCheck(prompt).not()
+        val shouldSearchWeb = OnlineChatCoordinator.shouldSearchWebLocal(
+            offlineOnly = state.offlineOnly,
+            routeChatOnline = routeOnlineNow,
+            useWebSearchForNextMessage = state.useWebSearchForNextMessage,
+            isSummaryRequest = summaryPlanHintCheck(prompt),
+        )
         if (sentAttachmentIds.isNotEmpty() || state.useWebSearchForNextMessage || routeOnlineNow) {
             uiSlice.update {
                 it.copy(
@@ -694,15 +670,24 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         return@launch
                     }
 
+                    val providerSupportsWebSearch = state.providers
+                        .firstOrNull { it.id == state.activeProviderId }
+                        ?.supportsWebSearch ?: true
                     val shouldSearchWeb = OnlineChatCoordinator.shouldSearchWebOnline(
                         prompt = prompt,
                         webSearchEnabled = state.webSearchEnabled,
                         useWebSearchForNextMessage = state.useWebSearchForNextMessage,
                         offlineOnly = state.offlineOnly,
                         isSummaryRequest = summaryPlanHintCheck(prompt),
-                        providerSupportsWebSearch = state.providers.firstOrNull { it.id == state.activeProviderId }?.supportsWebSearch ?: true,
+                        providerSupportsWebSearch = providerSupportsWebSearch,
                     )
-                    val webSearchContext = if (shouldSearchWeb) {
+                    val webSearchAvailable = OnlineChatCoordinator.isWebSearchAvailableForPrompt(
+                        webSearchEnabled = state.webSearchEnabled,
+                        useWebSearchForNextMessage = state.useWebSearchForNextMessage,
+                        providerSupportsWebSearch = providerSupportsWebSearch,
+                        offlineOnly = state.offlineOnly,
+                    )
+                    val webSearchContext = if (OnlineChatCoordinator.isWebSearchAllowedForSend(shouldSearchWeb, providerSupportsWebSearch)) {
                         uiSlice.update { it.copy(isSearchingWeb = true) }
                         streamingSlice.value = StreamingSlice(streamingResponse = "Searching the web...", streamingTps = 0f)
                         try {
@@ -789,7 +774,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         attachedFileText = rawAttachedFileText,
                         systemInstructions = resolvedSystemInstructions,
                         webSearchContextText = searchContextText,
+                        webSearchAvailable = webSearchAvailable,
                         onToken = { chunk ->
+                            if (!currentJob.isActive || generationJob !== currentJob) {
+                                return@sendChatCompletionStream
+                            }
                             streamedBuf.append(chunk)
                             val elapsedSec = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000f
                             val approxTokens = (streamedBuf.length / 4f).coerceAtLeast(1f)
@@ -873,8 +862,16 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             return@launch
                         }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
                 } finally {
-                    uiSlice.update { it.copy(isOnlineGenerating = false) }
+                    if (generationJob === currentJob || generationJob == null) {
+                        uiSlice.update { it.copy(isOnlineGenerating = false, isSearchingWeb = false) }
+                        streamingSlice.value = StreamingSlice()
+                    }
+                    if (generationJob === currentJob) {
+                        generationJob = null
+                    }
                 }
             }
 
@@ -896,20 +893,21 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 null
             }
 
+            val turnAttachmentIds = OnlineChatCoordinator.selectAttachmentIdsForTurn(sentAttachmentIds)
             val wantsWholeFileSummary = DocumentChunker.isWholeFileSummaryRequest(prompt)
-            val summaryPlan = if (wantsWholeFileSummary) {
+            val summaryPlan = if (wantsWholeFileSummary && turnAttachmentIds != null) {
                 attachmentRepository.buildWholeFileSummaryBatches(convId)
             } else {
                 null
             }
-            val attachmentContext = if (summaryPlan == null) {
-                attachmentRepository.buildPromptContext(convId, prompt)
+            val attachmentContext = if (summaryPlan == null && turnAttachmentIds != null) {
+                attachmentRepository.buildPromptContextForAttachments(convId, prompt, turnAttachmentIds)
             } else {
                 null
             }
             val liveVisionReady = runtimeManager.isVisionReady.value
-            val visionImage = if (summaryPlan == null && liveVisionReady) {
-                val latestImg = attachmentRepository.getAttachments(convId)
+            val visionImage = if (summaryPlan == null && liveVisionReady && turnAttachmentIds != null) {
+                val latestImg = pendingAttachments
                     .lastOrNull {
                         val k = AttachmentKind.fromStorage(it.kind)
                         k == AttachmentKind.IMAGE_VISION || k == AttachmentKind.IMAGE_OCR
@@ -995,7 +993,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
-            val webSearchContext = if (shouldSearchWeb && summaryPlan == null && !shouldExplainNoVision) {
+            val webSearchContext = if (shouldSearchWeb && !state.offlineOnly && routeOnlineNow && summaryPlan == null && !shouldExplainNoVision) {
                 uiSlice.update { it.copy(isSearchingWeb = true) }
                 streamingSlice.value = StreamingSlice(streamingResponse = "Searching the web...", streamingTps = 0f)
                 try {
@@ -1217,16 +1215,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun stopGeneration() {
         val jobToStop = generationJob
         val prevStop = stopJob
+        generationJob = null
+        streamingSlice.value = StreamingSlice()
+        uiSlice.update { it.copy(isOnlineGenerating = false, isSearchingWeb = false) }
+        jobToStop?.cancel()
         stopJob = viewModelScope.launch {
             prevStop?.join()
             runtimeManager.cancelGeneration(expectedJob = jobToStop)
-            jobToStop?.cancel()
             jobToStop?.join()
-            if (generationJob === jobToStop) {
-                generationJob = null
-                streamingSlice.value = StreamingSlice()
-                uiSlice.update { it.copy(isOnlineGenerating = false, isSearchingWeb = false) }
-            }
         }
     }
 
@@ -1817,29 +1813,46 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (lastReply.isBlank()) return
 
         val ttsCfg = state.onlineTtsConfig
-        if (ttsCfg.isReady && !state.offlineOnly) {
+        if (ttsCfg.enabled) {
+            if (state.offlineOnly) {
+                uiSlice.update { it.copy(runtimeNotice = "Offline mode is on — speaking with Android TTS instead.") }
+                speakWithLocalVoice(state, lastReply)
+                return
+            }
             val ttsKey = apiKeyVault.loadApiKey(com.example.online.ApiKeyVault.TTS_SLOT)
-            if (!ttsKey.isNullOrBlank()) {
+            if (ttsKey.isNullOrBlank()) {
+                uiSlice.update { it.copy(runtimeNotice = "No Online TTS API key saved — speaking with Android TTS instead.") }
+                speakWithLocalVoice(state, lastReply)
+                return
+            }
+            if (ttsCfg.isReady) {
                 viewModelScope.launch {
-                    when (val outcome = onlineApiClient.synthesizeSpeech(ttsCfg, ttsKey, lastReply, state.speechSpeedPercent)) {
+                    when (
+                        val outcome = onlineApiClient.synthesizeGoogleTts(
+                            apiKey = ttsKey,
+                            text = lastReply,
+                            speedPercent = state.speechSpeedPercent,
+                            voiceName = ttsCfg.voice,
+                            endpointUrl = ttsCfg.baseUrl,
+                        )
+                    ) {
                         is com.example.online.OnlineTtsOutcome.Success -> {
-                            val ext = when {
-                                outcome.mimeType.contains("wav") -> "wav"
-                                outcome.mimeType.contains("ogg") -> "ogg"
-                                outcome.mimeType.contains("opus") -> "opus"
-                                else -> "mp3"
-                            }
                             onlineTtsPlayer.playBytes(
                                 audioBytes = outcome.audioBytes,
-                                extension = ext,
+                                extension = "mp3",
                                 onError = { err ->
-                                    uiSlice.update { it.copy(runtimeNotice = "$err Falling back to local voice.") }
+                                    uiSlice.update { it.copy(runtimeNotice = "$err Falling back to Android TTS.") }
                                     speakWithLocalVoice(state, lastReply)
                                 },
                             )
                         }
                         is com.example.online.OnlineTtsOutcome.Error -> {
-                            uiSlice.update { it.copy(runtimeNotice = "${outcome.reason} Falling back to local voice.") }
+                            val notice = if (outcome.reason.contains("Android TTS", ignoreCase = true)) {
+                                outcome.reason
+                            } else {
+                                "${outcome.reason} Falling back to Android TTS."
+                            }
+                            uiSlice.update { it.copy(runtimeNotice = notice) }
                             speakWithLocalVoice(state, lastReply)
                         }
                     }
@@ -1852,76 +1865,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun speakWithLocalVoice(state: JarvisUiState, text: String) {
-        val selectedId = state.selectedTtsVoiceId
-        if (selectedId == com.example.voice.PiperVoiceCatalog.VOICE_ID_SYSTEM_TTS) {
-            voiceController.setSpeechRatePercent(state.speechSpeedPercent)
-            voiceController.speakOffline(text)
-            return
-        }
-
-        viewModelScope.launch {
-            val result = piperVoiceManager.speakWithRamCheckAndRelease(
-                voiceId = selectedId,
-                text = text,
-                activeModelRamMb = state.ramBudget.modelLoadedMb + state.ramBudget.kvCacheMb,
-                availablePhysicalRamMb = state.ramBudget.availablePhysicalMb,
-                maxModelRamMb = state.maxModelRamMb,
-                speedPercent = state.speechSpeedPercent,
-            )
-            when (result) {
-                is com.example.voice.PiperSpeakResult.Spoken -> {
-                    uiSlice.update {
-                        it.copy(runtimeNotice = "Spoke with Piper voice (peak ~${result.measuredPeakRamMb} MB RAM, released).")
-                    }
-                }
-                is com.example.voice.PiperSpeakResult.FallbackToSystemTts -> {
-                    uiSlice.update { it.copy(runtimeNotice = result.reason) }
-                    voiceController.setSpeechRatePercent(state.speechSpeedPercent)
-                    voiceController.speakOffline(text)
-                }
-            }
-        }
-    }
-
-    fun selectTtsVoice(voiceId: String) = viewModelScope.launch {
-        memoryRepository.setPreference(MemoryRepository.PREF_SELECTED_TTS_VOICE, voiceId)
-    }
-
-    fun downloadPiperVoice(
-        voiceId: String,
-        expectedSha256: String,
-        allowThisDownloadOffline: Boolean,
-    ) = viewModelScope.launch {
-        val res = piperVoiceManager.downloadVoice(
-            voiceId = voiceId,
-            expectedSha256Input = expectedSha256,
-            offlineOnly = uiState.value.offlineOnly,
-            allowThisDownloadOffline = allowThisDownloadOffline,
-        )
-        res.fold(
-            onSuccess = { spec ->
-                val mb = spec.measuredSizeBytes / (1024f * 1024f)
-                uiSlice.update {
-                    it.copy(runtimeNotice = "Verified & saved ${spec.displayName} (${"%.1f".format(mb)} MB).")
-                }
-            },
-            onFailure = { err ->
-                uiSlice.update {
-                    it.copy(runtimeNotice = err.message ?: "Could not download Piper voice.")
-                }
-            },
-        )
-    }
-
-    fun deletePiperVoice(voiceId: String) = viewModelScope.launch {
-        piperVoiceManager.deleteVoice(voiceId)
-        if (uiState.value.selectedTtsVoiceId == voiceId) {
-            memoryRepository.setPreference(
-                MemoryRepository.PREF_SELECTED_TTS_VOICE,
-                com.example.voice.PiperVoiceCatalog.VOICE_ID_SYSTEM_TTS,
-            )
-        }
-        uiSlice.update { it.copy(runtimeNotice = "Deleted Piper voice pack from this phone.") }
+        voiceController.setSpeechRatePercent(state.speechSpeedPercent)
+        voiceController.speakOffline(text)
     }
 
     fun stopSpeaking() {
@@ -1932,10 +1877,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         onlineTtsPlayer.stop()
         super.onCleared()
-    }
-
-    fun notifyWakeWordUnsupported() {
-        uiSlice.update { it.copy(runtimeNotice = voiceController.toggleWakeWordNote()) }
     }
 
     fun setOfflineOnly(enabled: Boolean) = viewModelScope.launch {
@@ -1954,6 +1895,15 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setUseWebSearchForNextMessage(enabled: Boolean) {
+        if (enabled && (uiState.value.offlineOnly || !uiSlice.value.routeChatOnline)) {
+            uiSlice.update {
+                it.copy(
+                    useWebSearchForNextMessage = false,
+                    runtimeNotice = "Web search stays off in offline mode. Switch to online mode first.",
+                )
+            }
+            return
+        }
         uiSlice.update { it.copy(useWebSearchForNextMessage = enabled) }
     }
 
@@ -1969,7 +1919,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     fun saveOnlineApiSettings(
         baseUrl: String,
         chatModel: String,
-        imageModel: String,
         newApiKey: String,
         includeMemoriesApproved: Boolean,
     ) = viewModelScope.launch {
@@ -1980,10 +1929,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             return@launch
         }
         val cleanChatModel = chatModel.trim().ifBlank { com.example.online.OnlineApiLimits.DEFAULT_CHAT_MODEL }
-        val cleanImageModel = imageModel.trim()
         memoryRepository.setPreference(MemoryRepository.PREF_ONLINE_BASE_URL, urlCheck.normalizedUrl)
         memoryRepository.setPreference(MemoryRepository.PREF_ONLINE_CHAT_MODEL, cleanChatModel)
-        memoryRepository.setPreference(MemoryRepository.PREF_ONLINE_IMAGE_MODEL, cleanImageModel)
         memoryRepository.setPreference(MemoryRepository.PREF_ONLINE_INCLUDE_MEMORIES, includeMemoriesApproved.toString())
 
         val keyMessage = if (newApiKey.isNotBlank()) {
@@ -2039,107 +1986,18 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-        uiSlice.update { it.copy(routeChatOnline = enabled) }
+        uiSlice.update {
+            it.copy(
+                routeChatOnline = enabled,
+                useWebSearchForNextMessage = if (!enabled) false else it.useWebSearchForNextMessage,
+            )
+        }
     }
 
     fun acknowledgeOnlineConsent() = viewModelScope.launch {
         memoryRepository.setPreference(MemoryRepository.PREF_ONLINE_CONSENT_ACK, "true")
     }
 
-    // ---- Step 3: Image generation via Step 2 HTTPS API ----
-
-    fun generateImageFromPrompt(rawPrompt: String) {
-        val prompt = rawPrompt.trim()
-        if (prompt.isEmpty() || uiSlice.value.isGeneratingImage) return
-        val imgCfg = uiState.value.imageProviderConfig
-        val imageKey = com.example.online.ImageGenerationPolicy.resolveImageApiKey(
-            apiKeyVault.loadApiKey(com.example.online.ApiKeyVault.IMAGE_SLOT)
-        )
-        if (imageKey == null) {
-            uiSlice.update {
-                it.copy(runtimeNotice = "An image API key is required. Save a separate key in the Image Generation dialog (chat keys are never reused for images).")
-            }
-            return
-        }
-        viewModelScope.launch {
-            uiSlice.update { it.copy(isGeneratingImage = true) }
-            try {
-                val convId = ensureActiveConversationId()
-                memoryRepository.appendMessage(
-                    conversationId = convId,
-                    role = "USER",
-                    content = "Generate image: $prompt",
-                    modelName = imgCfg.model,
-                    backendName = com.example.online.OnlineApiLimits.BACKEND_ONLINE_IMAGE,
-                    tokensPerSec = 0f,
-                    ttftMs = 0,
-                    tokenCount = 0,
-                    isSimulatedRuntime = false,
-                    sourceNote = "Image request · sent prompt only over HTTPS",
-                )
-                val onlineApiConfig = com.example.online.OnlineApiConfig(
-                    enabled = true,
-                    baseUrl = imgCfg.baseUrl,
-                    imageModel = imgCfg.model,
-                    hasApiKey = true,
-                )
-                when (val outcome = onlineApiClient.generateImage(onlineApiConfig, imageKey, prompt)) {
-                    is com.example.online.OnlineImageOutcome.Success -> {
-                        val saved = attachmentRepository.saveGeneratedImage(
-                            conversationId = convId,
-                            imageBytes = outcome.imageBytes,
-                            mimeType = outcome.mimeType,
-                            fileExtension = outcome.fileExtension,
-                            modelName = outcome.modelUsed,
-                        )
-                        saved.fold(
-                            onSuccess = { att ->
-                                val caption = outcome.revisedPrompt?.takeIf { it.isNotBlank() }
-                                    ?: "Generated image for: $prompt"
-                                memoryRepository.appendMessage(
-                                    conversationId = convId,
-                                    role = "ASSISTANT",
-                                    content = caption,
-                                    modelName = outcome.modelUsed,
-                                    backendName = com.example.online.OnlineApiLimits.BACKEND_ONLINE_IMAGE,
-                                    tokensPerSec = 0f,
-                                    ttftMs = 0,
-                                    tokenCount = 0,
-                                    isSimulatedRuntime = false,
-                                    sourceNote = "Generated image · ${att.displayName}",
-                                )
-                                uiSlice.update { it.copy(runtimeNotice = "Image saved privately in this chat.") }
-                            },
-                            onFailure = { err ->
-                                uiSlice.update {
-                                    it.copy(runtimeNotice = "Could not save generated image: ${err.message ?: "unknown error"}")
-                                }
-                            },
-                        )
-                    }
-                    is com.example.online.OnlineImageOutcome.Offline -> {
-                        memoryRepository.appendMessage(
-                            conversationId = convId,
-                            role = "ASSISTANT",
-                            content = outcome.reason,
-                            modelName = "PALM Image Notice",
-                            backendName = com.example.online.OnlineApiLimits.BACKEND_ONLINE_IMAGE,
-                            tokensPerSec = 0f,
-                            ttftMs = 0,
-                            tokenCount = 0,
-                            isSimulatedRuntime = false,
-                        )
-                        uiSlice.update { it.copy(runtimeNotice = outcome.reason) }
-                    }
-                    is com.example.online.OnlineImageOutcome.Error -> {
-                        uiSlice.update { it.copy(runtimeNotice = outcome.reason) }
-                    }
-                }
-            } finally {
-                uiSlice.update { it.copy(isGeneratingImage = false) }
-            }
-        }
-    }
 
     fun saveProviderConfig(provider: com.example.online.AiProviderConfig, apiKey: String?) = viewModelScope.launch {
         val urlCheck = com.example.online.OnlineUrlValidator.validateHttpsBaseUrl(provider.baseUrl)
@@ -2207,9 +2065,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         apiKeyVault.getMaskedKey(providerId)
             ?: if (providerId == "provider_openai") apiKeyVault.getMaskedKey(com.example.online.ApiKeyVault.DEFAULT_SLOT) else null
 
-    fun getMaskedImageKey(): String? =
-        apiKeyVault.getMaskedKey(com.example.online.ApiKeyVault.IMAGE_SLOT)
-
     fun setSpeechSpeedPercent(percent: Int) = viewModelScope.launch {
         val clamped = percent.coerceIn(50, 200)
         voiceController.setSpeechRatePercent(clamped)
@@ -2245,19 +2100,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun saveImageProviderConfig(baseUrl: String, model: String, apiKey: String?) = viewModelScope.launch {
-        val cleanUrl = baseUrl.trim()
-        val urlCheck = com.example.online.OnlineUrlValidator.validateHttpsBaseUrl(cleanUrl)
-        if (urlCheck is com.example.online.BaseUrlValidationResult.Valid) {
-            memoryRepository.setPreference(MemoryRepository.PREF_IMAGE_GEN_BASE_URL, urlCheck.normalizedUrl)
-        }
-        val cleanModel = model.trim().ifBlank { com.example.online.OnlineApiLimits.DEFAULT_IMAGE_MODEL }
-        memoryRepository.setPreference(MemoryRepository.PREF_IMAGE_GEN_MODEL, cleanModel)
-        if (!apiKey.isNullOrBlank()) {
-            apiKeyVault.saveApiKey(apiKey, keySlot = com.example.online.ApiKeyVault.IMAGE_SLOT)
-        }
-        apiKeyTick.update { it + 1 }
-    }
 
     fun saveOnlineTtsConfig(
         enabled: Boolean,
@@ -2303,44 +2145,6 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         memoryRepository.setPreference(MemoryRepository.PREF_CUSTOM_SYSTEM_INSTRUCTIONS, instructions.trim())
     }
 
-    fun acknowledgeWakeWordConsent() {
-        uiSlice.update { it.copy(wakeWordConsentAckOverride = true) }
-        viewModelScope.launch {
-            memoryRepository.setPreference(MemoryRepository.PREF_WAKE_WORD_CONSENT_ACK, "true")
-        }
-    }
-
-    fun setWakeWordEnabled(enabled: Boolean) {
-        if (enabled) {
-            val consentAck = uiSlice.value.wakeWordConsentAckOverride || uiState.value.wakeWordConsentAcknowledged
-            val started = wakeWordController.start(
-                hasMicPermission = voiceController.hasRecordAudioPermission(),
-                isOnDeviceSttAvailable = voiceController.isOnDeviceSttAvailable(),
-                consentAcknowledged = consentAck,
-            )
-            if (started) {
-                com.example.voice.WakeWordService.start(app)
-            }
-            uiSlice.update {
-                it.copy(
-                    wakeWordEnabled = started,
-                    wakeWordStatusNote = wakeWordController.state.value.statusNote,
-                    runtimeNotice = wakeWordController.state.value.statusNote,
-                )
-            }
-        } else {
-            wakeWordController.stop()
-            com.example.voice.WakeWordService.stop(app)
-            uiSlice.update {
-                it.copy(
-                    wakeWordEnabled = false,
-                    wakeWordStatusNote = wakeWordController.state.value.statusNote,
-                    runtimeNotice = wakeWordController.state.value.statusNote,
-                )
-            }
-        }
-    }
-
     fun dismissFallbackOffer() {
         uiSlice.update { it.copy(pendingFallbackOffer = null) }
     }
@@ -2366,7 +2170,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     uiSlice.update { it.copy(runtimeNotice = "No API key saved for ${nextProv.name}.") }
                     return
                 }
-                generationJob = viewModelScope.launch {
+                val fallbackJob = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                    val selfJob = coroutineContext[kotlinx.coroutines.Job]
                     uiSlice.update { it.copy(isOnlineGenerating = true) }
                     val startMs = System.currentTimeMillis()
                     val streamedBuf = StringBuilder()
@@ -2379,6 +2184,12 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             state.personaPreset,
                             state.customSystemInstructions,
                         )
+                        val webSearchAvailable = OnlineChatCoordinator.isWebSearchAvailableForPrompt(
+                            webSearchEnabled = state.webSearchEnabled,
+                            useWebSearchForNextMessage = state.useWebSearchForNextMessage,
+                            providerSupportsWebSearch = nextProv.supportsWebSearch,
+                            offlineOnly = state.offlineOnly,
+                        )
                         val attempt = onlineApiClient.sendChatCompletionStream(
                             config = nextCfg,
                             apiKey = nextKey,
@@ -2387,7 +2198,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             approvedMemoryLines = emptyList(),
                             attachedFileText = offer.attachedFileText,
                             systemInstructions = resolvedInstructions,
+                            webSearchAvailable = webSearchAvailable,
                             onToken = { chunk ->
+                                if (selfJob?.isActive != true || generationJob !== selfJob) {
+                                    return@sendChatCompletionStream
+                                }
                                 streamedBuf.append(chunk)
                                 val elapsed = ((System.currentTimeMillis() - startMs).coerceAtLeast(1L)) / 1000f
                                 streamingSlice.value = StreamingSlice(
@@ -2446,12 +2261,20 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                                 }
                             }
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } finally {
-                        generationJob = null
-                        streamingSlice.value = StreamingSlice()
-                        uiSlice.update { it.copy(isOnlineGenerating = false) }
+                        if (generationJob === selfJob || generationJob == null) {
+                            streamingSlice.value = StreamingSlice()
+                            uiSlice.update { it.copy(isOnlineGenerating = false, isSearchingWeb = false) }
+                        }
+                        if (generationJob === selfJob) {
+                            generationJob = null
+                        }
                     }
                 }
+                generationJob = fallbackJob
+                fallbackJob.start()
             }
         }
     }

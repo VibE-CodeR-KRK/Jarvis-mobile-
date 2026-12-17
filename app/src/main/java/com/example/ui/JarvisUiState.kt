@@ -69,22 +69,14 @@ data class JarvisUiState(
     val routeChatOnline: Boolean = false,
     val isTestingOnlineConnection: Boolean = false,
     val onlineTestStatus: String? = null,
-    val isGeneratingImage: Boolean = false,
-    val piperVoices: List<com.example.voice.PiperVoiceSpec> = emptyList(),
-    val selectedTtsVoiceId: String = com.example.voice.PiperVoiceCatalog.VOICE_ID_SYSTEM_TTS,
-    val isSherpaRuntimeBundled: Boolean = false,
     val providers: List<com.example.online.AiProviderConfig> = emptyList(),
     val activeProviderId: String = "provider_openai",
-    val imageProviderConfig: com.example.online.ImageProviderConfig = com.example.online.ImageProviderConfig(),
     val personaPreset: String = "default",
     val customSystemInstructions: String = "",
-    val wakeWordEnabled: Boolean = false,
-    val isWakeWordListening: Boolean = false,
-    val wakeWordStatusNote: String = "Off. Requires explicit consent and on-device speech recognition.",
-    val wakeWordConsentAcknowledged: Boolean = false,
     val speechSpeedPercent: Int = 100,
     val onlineTtsConfig: com.example.online.OnlineTtsConfig = com.example.online.OnlineTtsConfig(),
     val pendingFallbackOffer: PendingFallbackOffer? = null,
+
 ) {
     val activeModel: LocalModelSpec? get() = models.firstOrNull { it.isLoaded }
     val pendingConfirmationCount: Int get() = agentLogs.count { it.status == AgentStepStatus.AWAITING_CONFIRMATION }
@@ -117,12 +109,8 @@ internal data class ChatAndFilterSlice(
     val routeChatOnline: Boolean = false,
     val isTestingOnlineConnection: Boolean = false,
     val onlineTestStatus: String? = null,
-    val isGeneratingImage: Boolean = false,
     val isOnlineGenerating: Boolean = false,
     val activeProviderIdOverride: String? = null,
-    val wakeWordEnabled: Boolean = false,
-    val wakeWordStatusNote: String = "Off. Requires explicit consent and on-device speech recognition.",
-    val wakeWordConsentAckOverride: Boolean = false,
     val pendingFallbackOffer: PendingFallbackOffer? = null,
 )
 

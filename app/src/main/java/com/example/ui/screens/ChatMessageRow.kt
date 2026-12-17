@@ -54,20 +54,13 @@ import com.example.data.local.AttachmentEntity
 import com.example.data.local.MessageEntity
 import com.example.online.OnlineApiLimits
 import com.example.online.OnlineDisclosureFormatter
-import com.example.online.OnlineImageStorage
 import com.example.ui.theme.CautionAmber
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Locale
 
 @Composable
 internal fun MessageItemRow(
     message: MessageEntity,
-    generatedImage: AttachmentEntity? = null,
     exportEnabled: Boolean = true,
-    onSaveGeneratedImage: (AttachmentEntity) -> Unit = {},
-    onShareGeneratedImage: (AttachmentEntity) -> Unit = {},
     onSaveReplyPdf: (MessageEntity) -> Unit = {},
     onShareReplyPdf: (MessageEntity) -> Unit = {},
 ) {
@@ -140,9 +133,7 @@ internal fun MessageItemRow(
                 Text(
                     text = originLabel,
                     style = MaterialTheme.typography.labelMedium,
-                    color = if (message.backendName == OnlineApiLimits.BACKEND_ONLINE_CHAT ||
-                        message.backendName == OnlineApiLimits.BACKEND_ONLINE_IMAGE
-                    ) {
+                    color = if (message.backendName == OnlineApiLimits.BACKEND_ONLINE_CHAT) {
                         MaterialTheme.colorScheme.tertiary
                     } else {
                         MaterialTheme.colorScheme.primary
@@ -160,49 +151,6 @@ internal fun MessageItemRow(
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
-            if (generatedImage != null) {
-                val bitmap by produceState<Bitmap?>(initialValue = null, generatedImage.localFilePath) {
-                    value = withContext(Dispatchers.IO) {
-                        OnlineImageStorage.decodePreviewBitmap(File(generatedImage.localFilePath))
-                    }
-                }
-                bitmap?.let { bmp ->
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = message.content,
-                        contentScale = ContentScale.FillWidth,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                            .testTag("generated_image_preview_${generatedImage.id}"),
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(
-                            onClick = { onSaveGeneratedImage(generatedImage) },
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("generated_image_save_${generatedImage.id}"),
-                        ) {
-                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.size(4.dp))
-                            Text("Save", style = MaterialTheme.typography.labelSmall)
-                        }
-                        TextButton(
-                            onClick = { onShareGeneratedImage(generatedImage) },
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("generated_image_share_${generatedImage.id}"),
-                        ) {
-                            Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.size(4.dp))
-                            Text("Share", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                }
-            }
             Text(
                 text = message.content,
                 style = MaterialTheme.typography.bodyLarge,

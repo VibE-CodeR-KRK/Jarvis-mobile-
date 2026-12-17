@@ -15,6 +15,17 @@ object StreamingScrollPolicy {
         return lastVisibleItemIndex >= (totalItemCount - 1 - thresholdItems)
     }
 
+    fun isPinnedToBottom(
+        canScrollForward: Boolean,
+        totalItemCount: Int,
+    ): Boolean = totalItemCount <= 0 || !canScrollForward
+
+    fun computeBottomScrollOverflow(
+        itemOffset: Int,
+        itemSize: Int,
+        viewportEndOffset: Int,
+    ): Int = (itemOffset + itemSize - viewportEndOffset).coerceAtLeast(0)
+
     fun shouldAutoScroll(
         autoFollowBottom: Boolean,
         isUserScrolling: Boolean,

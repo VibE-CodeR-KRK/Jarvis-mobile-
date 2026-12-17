@@ -196,9 +196,6 @@ class OfflineVoiceController(private val context: Context) {
         _state.update { it.copy(isSpeaking = false) }
     }
 
-    fun toggleWakeWordNote(): String {
-        return "Always-on wake-word DSP requires an integrated Sherpa-ONNX / KWS native engine (not active in v1). Use Push-to-Talk."
-    }
 
     private fun initOfflineTts() {
         tts = TextToSpeech(context) { status ->

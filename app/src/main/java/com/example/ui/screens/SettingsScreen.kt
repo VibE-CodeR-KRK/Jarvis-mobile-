@@ -51,7 +51,7 @@ fun SettingsScreen(
     onOpenAdvanced: () -> Unit,
     onClearAllLocalMemory: () -> Unit,
     onSetOnlineAiEnabled: (Boolean) -> Unit = {},
-    onSaveOnlineApiSettings: (baseUrl: String, chatModel: String, imageModel: String, newApiKey: String, includeMemories: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onSaveOnlineApiSettings: (baseUrl: String, chatModel: String, newApiKey: String, includeMemories: Boolean) -> Unit = { _, _, _, _ -> },
     onTestOnlineConnection: (baseUrlOverride: String?, apiKeyOverride: String?) -> Unit = { _, _ -> },
     onDeleteOnlineApiKey: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -61,7 +61,6 @@ fun SettingsScreen(
     val online = state.onlineConfig
     var baseUrlInput by rememberSaveable(online.baseUrl) { mutableStateOf(online.baseUrl) }
     var chatModelInput by rememberSaveable(online.chatModel) { mutableStateOf(online.chatModel) }
-    var imageModelInput by rememberSaveable(online.imageModel) { mutableStateOf(online.imageModel) }
     var apiKeyInput by remember { mutableStateOf("") } // Never saved across config/process in plain Bundle
     var includeMemInput by rememberSaveable(online.includeMemoriesApproved) { mutableStateOf(online.includeMemoriesApproved) }
 
@@ -246,7 +245,6 @@ fun SettingsScreen(
                             onSaveOnlineApiSettings(
                                 baseUrlInput,
                                 chatModelInput,
-                                imageModelInput,
                                 apiKeyInput,
                                 includeMemInput,
                             )

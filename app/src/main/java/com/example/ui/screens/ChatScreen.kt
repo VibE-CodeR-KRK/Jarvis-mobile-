@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -98,7 +99,6 @@ import com.example.online.AiProviderConfig
 import com.example.online.ModelPickerEntry
 import com.example.online.OnlineApiLimits
 import com.example.online.OnlineDisclosureFormatter
-import com.example.online.OnlineImageStorage
 import com.example.pdf.ChatPdfExporter
 import com.example.pdf.PdfExportDocument
 import com.example.pdf.PdfMarkdownParser
@@ -135,22 +135,18 @@ fun ChatScreen(
     onOpenVoice: () -> Unit,
     onSetRouteChatOnline: (Boolean) -> Unit = {},
     onAcknowledgeOnlineConsent: () -> Unit = {},
-    onGenerateImage: (String) -> Unit = {},
     onShowNotice: (String) -> Unit = {},
     onSelectModelFromPicker: (ModelPickerEntry) -> Unit = {},
     onSaveProviderConfig: (AiProviderConfig, String?) -> Unit = { _, _ -> },
     onDeleteProviderKey: (String) -> Unit = {},
     onRemoveCustomProvider: (String) -> Unit = {},
     getMaskedProviderKey: (String) -> String? = { null },
-    onSaveImageProviderConfig: (String, String, String?) -> Unit = { _, _, _ -> },
-    getMaskedImageKey: () -> String? = { null },
     onSetPersonaPreset: (String, String) -> Unit = { _, _ -> },
     onExportChatAsMarkdown: () -> String = { "" },
     onExportChatAsJson: () -> String = { "" },
     onShareChatText: (content: String, filename: String, mimeType: String, chooserTitle: String) -> Unit = { _, _, _, _ -> },
     onAcceptFallbackOffer: () -> Unit = {},
     onDismissFallbackOffer: () -> Unit = {},
-    onStopWakeWord: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -168,12 +164,9 @@ fun ChatScreen(
     var showWebSearchConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var showOnlineConsentDialog by rememberSaveable { mutableStateOf(false) }
     var pendingOnlinePromptAfterConsent by rememberSaveable { mutableStateOf<String?>(null) }
-    var showGenerateImageDialog by rememberSaveable { mutableStateOf(false) }
-    var imagePromptInput by rememberSaveable { mutableStateOf("") }
     var showSaveChatPdfMenu by rememberSaveable { mutableStateOf(false) }
     var isExportingPdf by rememberSaveable { mutableStateOf(false) }
     var pendingSavePdfDoc by remember { mutableStateOf<PdfExportDocument?>(null) }
-    var pendingSaveImageAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
     val userAttachedFiles = remember(state.activeAttachments) {
         state.activeAttachments.filter { AttachmentKind.fromStorage(it.kind) != AttachmentKind.GENERATED_IMAGE }
     }
@@ -245,69 +238,7 @@ fun ChatScreen(
         if (uri != null) onAttachImageForOcr(uri)
     }
 
-    val imageSaveFallbackLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("image/*"),
-    ) { uri ->
-        val att = pendingSaveImageAttachment
-        pendingSaveImageAttachment = null
-        if (uri == null || att == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                runCatching {
-                    val src = File(att.localFilePath)
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        src.inputStream().use { input -> input.copyTo(out) }
-                        out.flush()
-                    } ?: error("Could not open destination.")
-                }
-            }
-            saved.onSuccess { onShowNotice("Saved image: ${att.displayName}") }
-                .onFailure { err -> onShowNotice("Could not save image: ${err.message ?: "unknown error"}") }
-        }
-    }
 
-    fun requestSaveGeneratedImage(att: AttachmentEntity) {
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    OnlineImageStorage.saveToMediaStoreIfSupported(
-                        context = context,
-                        sourceFile = File(att.localFilePath),
-                        displayName = att.displayName,
-                        mimeType = att.mimeType,
-                    )
-                }
-            }
-            result.onSuccess { savedViaMediaStore ->
-                if (savedViaMediaStore) {
-                    onShowNotice("Saved to Pictures/PALM: ${att.displayName}")
-                } else {
-                    pendingSaveImageAttachment = att
-                    imageSaveFallbackLauncher.launch(att.displayName)
-                }
-            }.onFailure { err ->
-                onShowNotice("Could not save image: ${err.message ?: "unknown error"}")
-            }
-        }
-    }
-
-    fun requestShareGeneratedImage(att: AttachmentEntity) {
-        scope.launch {
-            val copied = withContext(Dispatchers.IO) {
-                runCatching {
-                    OnlineImageStorage.shareGeneratedImage(
-                        context = context,
-                        sourceFile = File(att.localFilePath),
-                        displayName = att.displayName,
-                        mimeType = att.mimeType,
-                    )
-                }
-            }
-            copied.onFailure { err ->
-                onShowNotice("Could not share image: ${err.message ?: "unknown error"}")
-            }
-        }
-    }
 
     val freeStorageBytes = (state.hardwareProfile.freeStorageGb * 1024f * 1024f * 1024f).toLong()
     val installedModels = remember(state.models) { state.models.filter { it.isInstalledOnDisk } }
@@ -395,18 +326,7 @@ fun ChatScreen(
         )
     }
 
-    if (showGenerateImageDialog) {
-        GenerateImageDialog(
-            imageProviderConfig = state.imageProviderConfig,
-            maskedExistingKey = getMaskedImageKey(),
-            imagePromptInput = imagePromptInput,
-            isGenerating = state.isGeneratingImage,
-            onPromptChange = { imagePromptInput = it },
-            onSaveImageProvider = onSaveImageProviderConfig,
-            onGenerate = onGenerateImage,
-            onDismiss = { showGenerateImageDialog = false },
-        )
-    }
+
 
     if (showModelPicker) {
         ModelPickerDialog(
@@ -543,32 +463,52 @@ fun ChatScreen(
     }
 
     var autoFollowBottom by remember(state.activeConversationId) { mutableStateOf(true) }
-    val isNearBottom by remember {
+    var isProgrammaticScroll by remember { mutableStateOf(false) }
+    val isPinnedToBottom by remember {
         derivedStateOf {
-            val info = listState.layoutInfo
-            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            StreamingScrollPolicy.isNearBottom(
-                lastVisibleItemIndex = lastVisible,
-                totalItemCount = info.totalItemsCount,
-                thresholdItems = 1,
+            StreamingScrollPolicy.isPinnedToBottom(
+                canScrollForward = listState.canScrollForward,
+                totalItemCount = listState.layoutInfo.totalItemsCount,
             )
         }
     }
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress to isNearBottom }
-            .collect { (scrolling, nearBottom) ->
-                if (scrolling) {
-                    autoFollowBottom = nearBottom
+        snapshotFlow { listState.isScrollInProgress to isPinnedToBottom }
+            .collect { (scrolling, pinned) ->
+                if (scrolling && !isProgrammaticScroll) {
+                    autoFollowBottom = pinned
                 }
             }
     }
-    LaunchedEffect(state.activeMessages.size, state.streamingResponse) {
+    LaunchedEffect(
+        state.activeMessages.size,
+        state.streamingResponse,
+        listState.layoutInfo.totalItemsCount,
+    ) {
         val totalItems = listState.layoutInfo.totalItemsCount
         if (totalItems > 0 && StreamingScrollPolicy.shouldAutoScroll(autoFollowBottom, listState.isScrollInProgress)) {
-            if (state.streamingResponse != null) {
-                listState.scrollToItem(totalItems - 1)
-            } else {
-                listState.animateScrollToItem(totalItems - 1)
+            val lastIndex = totalItems - 1
+            isProgrammaticScroll = true
+            try {
+                if (state.streamingResponse != null) {
+                    listState.scrollToItem(lastIndex)
+                } else {
+                    listState.animateScrollToItem(lastIndex)
+                }
+                val layoutInfo = listState.layoutInfo
+                val lastInfo = layoutInfo.visibleItemsInfo.lastOrNull { it.index == lastIndex }
+                if (lastInfo != null) {
+                    val overflow = StreamingScrollPolicy.computeBottomScrollOverflow(
+                        itemOffset = lastInfo.offset,
+                        itemSize = lastInfo.size,
+                        viewportEndOffset = layoutInfo.viewportEndOffset,
+                    )
+                    if (overflow > 0) {
+                        listState.scrollBy(overflow.toFloat())
+                    }
+                }
+            } finally {
+                isProgrammaticScroll = false
             }
         }
     }
@@ -725,7 +665,6 @@ fun ChatScreen(
                     showOnlineConsentDialog = true
                 },
                 onOpenPersonaDialog = { showPersonaDialog = true },
-                onOpenGenerateImageDialog = { showGenerateImageDialog = true },
                 onOpenFilesDialog = { showChatFilesDialog = true },
                 onSavePdf = ::requestSavePdf,
                 onSharePdf = ::requestSharePdf,
@@ -831,20 +770,9 @@ fun ChatScreen(
             }
 
             items(state.activeMessages, key = { it.id }) { msg ->
-                val linkedImage = if (msg.role == "ASSISTANT" && msg.backendName == OnlineApiLimits.BACKEND_ONLINE_IMAGE) {
-                    state.activeAttachments.firstOrNull { att ->
-                        AttachmentKind.fromStorage(att.kind) == AttachmentKind.GENERATED_IMAGE &&
-                            msg.sourceNote.contains(att.displayName)
-                    }
-                } else {
-                    null
-                }
                 MessageItemRow(
                     message = msg,
-                    generatedImage = linkedImage,
                     exportEnabled = !isExportingPdf,
-                    onSaveGeneratedImage = ::requestSaveGeneratedImage,
-                    onShareGeneratedImage = ::requestShareGeneratedImage,
                     onSaveReplyPdf = { targetMsg ->
                         requestSavePdf(
                             PdfMarkdownParser.buildSingleReplyDocument(
@@ -876,13 +804,34 @@ fun ChatScreen(
             }
         }
 
-            if (StreamingScrollPolicy.shouldShowJumpToBottom(isNearBottom, listState.layoutInfo.totalItemsCount)) {
+            val treatAsNearBottom = isPinnedToBottom || (autoFollowBottom && state.streamingResponse != null)
+            if (StreamingScrollPolicy.shouldShowJumpToBottom(treatAsNearBottom, listState.layoutInfo.totalItemsCount)) {
                 SmallFloatingActionButton(
                     onClick = {
                         autoFollowBottom = true
                         scope.launch {
-                            val lastIndex = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                            listState.animateScrollToItem(lastIndex)
+                            val totalItems = listState.layoutInfo.totalItemsCount
+                            if (totalItems > 0) {
+                                val lastIndex = totalItems - 1
+                                isProgrammaticScroll = true
+                                try {
+                                    listState.animateScrollToItem(lastIndex)
+                                    val layoutInfo = listState.layoutInfo
+                                    val lastInfo = layoutInfo.visibleItemsInfo.lastOrNull { it.index == lastIndex }
+                                    if (lastInfo != null) {
+                                        val overflow = StreamingScrollPolicy.computeBottomScrollOverflow(
+                                            itemOffset = lastInfo.offset,
+                                            itemSize = lastInfo.size,
+                                            viewportEndOffset = layoutInfo.viewportEndOffset,
+                                        )
+                                        if (overflow > 0) {
+                                            listState.scrollBy(overflow.toFloat())
+                                        }
+                                    }
+                                } finally {
+                                    isProgrammaticScroll = false
+                                }
+                            }
                         }
                     },
                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -901,9 +850,6 @@ fun ChatScreen(
             }
         }
 
-        if (state.isWakeWordListening) {
-            WakeWordActiveBanner(onStop = onStopWakeWord)
-        }
 
         state.pendingFallbackOffer?.let { offer ->
             FallbackOfferCard(
