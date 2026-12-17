@@ -23,6 +23,7 @@ data class PendingFallbackOffer(
     val hadAttachedFile: Boolean,
     val usedWebSearch: Boolean,
     val alreadyTriedProviderIds: Set<String>,
+    val webSearchContextText: String = "",
 ) {
     val targetLabel: String
         get() = when (val t = target) {
@@ -103,6 +104,40 @@ object OnlineChatCoordinator {
         providerSupportsWebSearch: Boolean,
     ): Boolean = shouldSearchWeb && providerSupportsWebSearch
 
+    data class FallbackWebSearchParams(
+        val webSearchAvailable: Boolean,
+        val webSearchContextText: String,
+        val sourceSummary: String,
+    )
+
+    fun resolveFallbackWebSearch(
+        nextProvider: AiProviderConfig,
+        webSearchEnabled: Boolean,
+        offlineOnly: Boolean,
+        offerWebSearchContextText: String,
+        offerSourceSummary: String,
+    ): FallbackWebSearchParams {
+        val available = isWebSearchAvailableForPrompt(
+            webSearchEnabled = webSearchEnabled,
+            routeOnline = true,
+            providerSupportsWebSearch = nextProvider.supportsWebSearch,
+            offlineOnly = offlineOnly,
+        )
+        return if (available) {
+            FallbackWebSearchParams(
+                webSearchAvailable = true,
+                webSearchContextText = offerWebSearchContextText,
+                sourceSummary = offerSourceSummary,
+            )
+        } else {
+            FallbackWebSearchParams(
+                webSearchAvailable = false,
+                webSearchContextText = "",
+                sourceSummary = "",
+            )
+        }
+    }
+
     fun isWebSearchAvailableForPrompt(
         webSearchEnabled: Boolean,
         routeOnline: Boolean,
@@ -168,6 +203,7 @@ object OnlineChatCoordinator {
         sourceSummary: String,
         hadAttachedFile: Boolean,
         usedWebSearch: Boolean,
+        webSearchContextText: String = "",
     ): PendingFallbackOffer? {
         val recoverable = outcome is OnlineChatOutcome.FallbackToOffline ||
             (outcome is OnlineChatOutcome.Error && outcome.isRecoverableWithFallback)
@@ -201,6 +237,7 @@ object OnlineChatCoordinator {
             hadAttachedFile = hadAttachedFile,
             usedWebSearch = usedWebSearch,
             alreadyTriedProviderIds = tried,
+            webSearchContextText = webSearchContextText,
         )
     }
 }

@@ -855,10 +855,11 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                                 loadedLocalModelName = activeModel?.displayName,
                                 originalPrompt = prompt,
                                 conversationId = convId,
-                                attachedFileText = attachedFileText,
+                                attachedFileText = rawAttachedFileText,
                                 sourceSummary = webSearchContext?.sourcesSummary.orEmpty(),
                                 hadAttachedFile = rawAttachedFileText.isNotBlank(),
                                 usedWebSearch = webSearchContext != null,
+                                webSearchContextText = searchContextText,
                             )
                             if (offer != null) {
                                 uiSlice.update {
@@ -1826,6 +1827,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startVoiceListening() {
+        val unavailableNotice = com.example.voice.OfflineVoiceController.resolveMicTapNotice(
+            sttAvailable = voiceController.isOnDeviceSttAvailable(),
+        )
+        if (unavailableNotice != null) {
+            voiceController.reportSttUnavailable()
+            uiSlice.update { it.copy(runtimeNotice = unavailableNotice) }
+            return
+        }
         voiceController.startListening()
     }
 
@@ -2191,12 +2200,44 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             state.personaPreset,
                             state.customSystemInstructions,
                         )
-                        val webSearchAvailable = OnlineChatCoordinator.isWebSearchAvailableForPrompt(
+                        val fallbackSearch = OnlineChatCoordinator.resolveFallbackWebSearch(
+                            nextProvider = nextProv,
                             webSearchEnabled = state.webSearchEnabled,
-                            routeOnline = true,
-                            providerSupportsWebSearch = nextProv.supportsWebSearch,
                             offlineOnly = state.offlineOnly,
+                            offerWebSearchContextText = offer.webSearchContextText,
+                            offerSourceSummary = offer.sourceSummary,
                         )
+                        var resolvedWebSearchText = fallbackSearch.webSearchContextText
+                        var resolvedSourceSummary = fallbackSearch.sourceSummary
+                        if (fallbackSearch.webSearchAvailable &&
+                            resolvedWebSearchText.isBlank() &&
+                            !offer.usedWebSearch
+                        ) {
+                            val shouldSearchNext = OnlineChatCoordinator.shouldSearchWebOnline(
+                                prompt = offer.originalPrompt,
+                                webSearchEnabled = state.webSearchEnabled,
+                                routeOnline = true,
+                                offlineOnly = state.offlineOnly,
+                                isSummaryRequest = summaryPlanHintCheck(offer.originalPrompt),
+                                providerSupportsWebSearch = nextProv.supportsWebSearch,
+                            )
+                            if (OnlineChatCoordinator.isWebSearchAllowedForSend(shouldSearchNext, nextProv.supportsWebSearch)) {
+                                uiSlice.update { it.copy(isSearchingWeb = true) }
+                                streamingSlice.value = StreamingSlice(streamingResponse = "Searching the web...", streamingTps = 0f)
+                                try {
+                                    when (val searchOutcome = webSearchClient.search(offer.originalPrompt)) {
+                                        is com.example.search.WebSearchOutcome.Success -> {
+                                            resolvedWebSearchText = OnlineChatCoordinator.formatWebSearchContext(searchOutcome.context)
+                                            resolvedSourceSummary = searchOutcome.context.sourcesSummary
+                                        }
+                                        else -> Unit
+                                    }
+                                } finally {
+                                    uiSlice.update { it.copy(isSearchingWeb = false) }
+                                    streamingSlice.value = StreamingSlice(streamingResponse = "", streamingTps = 0f)
+                                }
+                            }
+                        }
                         val attempt = onlineApiClient.sendChatCompletionStream(
                             config = nextCfg,
                             apiKey = nextKey,
@@ -2205,7 +2246,8 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                             approvedMemoryLines = emptyList(),
                             attachedFileText = offer.attachedFileText,
                             systemInstructions = resolvedInstructions,
-                            webSearchAvailable = webSearchAvailable,
+                            webSearchContextText = resolvedWebSearchText,
+                            webSearchAvailable = fallbackSearch.webSearchAvailable,
                             onToken = { chunk ->
                                 if (selfJob?.isActive != true || generationJob !== selfJob) {
                                     return@sendChatCompletionStream
@@ -2224,7 +2266,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                                 val note = buildString {
                                     append(notice)
                                     if (offer.hadAttachedFile) append(" · included attached file")
-                                    if (offer.sourceSummary.isNotBlank()) append(" · ").append(offer.sourceSummary)
+                                    if (resolvedSourceSummary.isNotBlank()) append(" · ").append(resolvedSourceSummary)
                                 }
                                 memoryRepository.appendMessage(
                                     conversationId = offer.conversationId,
@@ -2252,9 +2294,10 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                                     originalPrompt = offer.originalPrompt,
                                     conversationId = offer.conversationId,
                                     attachedFileText = offer.attachedFileText,
-                                    sourceSummary = offer.sourceSummary,
+                                    sourceSummary = resolvedSourceSummary,
                                     hadAttachedFile = offer.hadAttachedFile,
-                                    usedWebSearch = offer.usedWebSearch,
+                                    usedWebSearch = offer.usedWebSearch || resolvedWebSearchText.isNotBlank(),
+                                    webSearchContextText = resolvedWebSearchText,
                                 )
                                 uiSlice.update {
                                     it.copy(

@@ -35,10 +35,8 @@ import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.ImageSearch
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
@@ -90,10 +88,6 @@ import com.example.data.local.MessageEntity
 import com.example.data.repository.JarvisSampleCatalog
 import com.example.domain.model.LocalModelSpec
 import com.example.domain.model.ModelDownloadState
-import androidx.compose.foundation.Image
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import com.example.online.AiProviderConfig
 import com.example.online.ModelPickerEntry
 import com.example.online.OnlineApiLimits
@@ -108,7 +102,6 @@ import com.example.ui.components.HairlineCard
 import com.example.ui.components.PrototypeDisclosureBanner
 import com.example.ui.components.TelemetryPill
 import com.example.ui.theme.CautionAmber
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext

@@ -116,6 +116,7 @@ class LlamaCppRuntimeAndLifecycleTest {
             assertTrue(chunks.last().isFinished)
 
             // Cancellation check on long generation
+            val firstTokenCollected = kotlinx.coroutines.CompletableDeferred<Unit>()
             bridge.delayPerTokenMs = 80L
             bridge.scriptedBytePieces = List(40) { "tok ".toByteArray() }
             val job = launch {
@@ -125,12 +126,16 @@ class LlamaCppRuntimeAndLifecycleTest {
                     config = InferenceConfig(),
                     injectedMemories = emptyList(),
                     screenContext = null,
-                ).collect { }
+                ).collect { chunk ->
+                    if (chunk.textDelta.isNotEmpty() && !firstTokenCollected.isCompleted) {
+                        firstTokenCollected.complete(Unit)
+                    }
+                }
             }
-            delay(100L)
+            firstTokenCollected.await()
             job.cancel()
             job.join()
-            assertTrue(bridge.cancelRequested.get())
+            assertTrue(bridge.cancelEverRequested.get())
         } finally {
             tempDir.deleteRecursively()
         }

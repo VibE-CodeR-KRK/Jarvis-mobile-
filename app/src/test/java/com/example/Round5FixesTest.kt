@@ -87,7 +87,7 @@ class Round5FixesTest {
         assertEquals(p2.id, (offer.target as FallbackTarget.NextProvider).provider.id)
     }
 
-    // ---- FIX 3: Grouped model picker & Piper not-bundled status label ----
+    // ---- FIX 3: Grouped model picker ----
 
     @Test
     fun modelPickerBuilder_groupsLocalAndProvidersWithMetadataAndKeyStatus() {
@@ -156,7 +156,7 @@ class Round5FixesTest {
     }
 
     @Test
-    fun jarvisUiState_defaultsStayOfflineFirstAndWakeWordOff() {
+    fun jarvisUiState_defaultsStayOfflineFirst() {
         val state = JarvisUiState(
             hardwareProfile = HardwareProfile(
                 deviceName = "Test",

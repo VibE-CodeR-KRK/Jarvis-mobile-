@@ -9,11 +9,13 @@ import com.example.online.OnlineApiClient
 import com.example.online.OnlineApiConfig
 import com.example.online.OnlineDisclosureFormatter
 import com.example.online.OnlineJsonCodec
+import com.example.online.OnlineProviderCatalog
 import com.example.search.WebSearchOutcome
 import com.example.search.WebSearchPromptContext
 import com.example.search.WebSearchResult
 import com.example.ui.OnlineChatCoordinator
 import com.example.ui.StreamingScrollPolicy
+import com.example.voice.OfflineVoiceController
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -320,6 +322,111 @@ class Round6FixesTest {
         )
     }
 
+    @Test
+    fun fix4_fallbackProvider_usesNextProvidersSupportsWebSearchAndPersistsAcrossRestart() {
+        val searchOnProvider = AiProviderConfig(
+            id = "p_on",
+            name = "SearchOn",
+            baseUrl = "https://api.example.com/v1",
+            chatModels = listOf("m-on"),
+            defaultChatModel = "m-on",
+            hasApiKey = true,
+            supportsWebSearch = true,
+        )
+        val searchOffProvider = AiProviderConfig(
+            id = "p_off",
+            name = "SearchOff",
+            baseUrl = "https://api2.example.com/v1",
+            chatModels = listOf("m-off"),
+            defaultChatModel = "m-off",
+            hasApiKey = true,
+            supportsWebSearch = false,
+        )
+
+        // Persist and reload across simulated app restart.
+        val encoded = OnlineProviderCatalog.encodeProvidersJson(listOf(searchOnProvider, searchOffProvider))
+        val reloaded = OnlineProviderCatalog.decodeProvidersJson(encoded)
+        assertTrue(reloaded[0].supportsWebSearch)
+        assertFalse(reloaded[1].supportsWebSearch)
+
+        val searchCtx = "[UNTRUSTED WEB SEARCH RESULTS]\nNvidia price"
+        val fileCtx = "Attached PDF excerpt"
+        val offerFromSearchOn = OnlineChatCoordinator.buildFallbackOffer(
+            failedProviderId = searchOnProvider.id,
+            failedProviderName = searchOnProvider.name,
+            outcome = com.example.online.OnlineChatOutcome.Error(
+                reason = "HTTP 429",
+                statusCode = 429,
+                isRecoverableWithFallback = true,
+            ),
+            allProviders = listOf(searchOnProvider, searchOffProvider),
+            alreadyTriedProviderIds = emptySet(),
+            loadedLocalModelId = null,
+            loadedLocalModelName = null,
+            originalPrompt = "nvidia share price today",
+            conversationId = "conv-1",
+            attachedFileText = fileCtx,
+            sourceSummary = "Sources: duckduckgo",
+            hadAttachedFile = true,
+            usedWebSearch = true,
+            webSearchContextText = searchCtx,
+        )!!
+        val nextOff = (offerFromSearchOn.target as com.example.ui.FallbackTarget.NextProvider).provider
+        assertEquals(searchOffProvider.id, nextOff.id)
+        val resolvedOff = OnlineChatCoordinator.resolveFallbackWebSearch(
+            nextProvider = nextOff,
+            webSearchEnabled = true,
+            offlineOnly = true,
+            offerWebSearchContextText = offerFromSearchOn.webSearchContextText,
+            offerSourceSummary = offerFromSearchOn.sourceSummary,
+        )
+        assertFalse("Fallback to supportsWebSearch=false provider must disable web search", resolvedOff.webSearchAvailable)
+        assertEquals("Blocked fallback provider must not receive first provider's search results", "", resolvedOff.webSearchContextText)
+        assertEquals("Blocked fallback provider must not list search sources", "", resolvedOff.sourceSummary)
+        assertEquals("Raw attached file text must remain separate from stripped search context", fileCtx, offerFromSearchOn.attachedFileText)
+
+        // Reverse direction: falling back from supportsWebSearch=false to supportsWebSearch=true enables search for NextProvider.
+        val offerFromSearchOff = OnlineChatCoordinator.buildFallbackOffer(
+            failedProviderId = searchOffProvider.id,
+            failedProviderName = searchOffProvider.name,
+            outcome = com.example.online.OnlineChatOutcome.Error(
+                reason = "HTTP 429",
+                statusCode = 429,
+                isRecoverableWithFallback = true,
+            ),
+            allProviders = listOf(searchOffProvider, searchOnProvider),
+            alreadyTriedProviderIds = emptySet(),
+            loadedLocalModelId = null,
+            loadedLocalModelName = null,
+            originalPrompt = "nvidia share price today",
+            conversationId = "conv-2",
+            attachedFileText = "",
+            sourceSummary = "",
+            hadAttachedFile = false,
+            usedWebSearch = false,
+            webSearchContextText = "",
+        )!!
+        val nextOn = (offerFromSearchOff.target as com.example.ui.FallbackTarget.NextProvider).provider
+        val resolvedOn = OnlineChatCoordinator.resolveFallbackWebSearch(
+            nextProvider = nextOn,
+            webSearchEnabled = true,
+            offlineOnly = true,
+            offerWebSearchContextText = offerFromSearchOff.webSearchContextText,
+            offerSourceSummary = offerFromSearchOff.sourceSummary,
+        )
+        assertTrue("Fallback to supportsWebSearch=true provider must allow web search", resolvedOn.webSearchAvailable)
+        assertTrue(
+            OnlineChatCoordinator.shouldSearchWebOnline(
+                prompt = offerFromSearchOff.originalPrompt,
+                webSearchEnabled = true,
+                routeOnline = true,
+                offlineOnly = true,
+                isSummaryRequest = false,
+                providerSupportsWebSearch = nextOn.supportsWebSearch,
+            ),
+        )
+    }
+
     // -------------------------------------------------------------------------
     // FIX 5 — valid Markdown & JSON exports, zero secrets/notices, FileProvider
     // -------------------------------------------------------------------------
@@ -473,5 +580,31 @@ class Round6FixesTest {
             exportFile,
         )
         assertTrue(resolvedUri.toString().contains("exports/palm_chat_export.json"))
+    }
+
+    // -------------------------------------------------------------------------
+    // TASK 4 — Voice mic button reports a clear notice when STT unavailable
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun task4_voiceMicUnavailable_reportsClearNoticeInsteadOfFailingSilently() {
+        assertEquals(
+            "Voice input isn't available on this phone yet.",
+            OfflineVoiceController.resolveMicTapNotice(sttAvailable = false),
+        )
+        assertEquals(
+            null,
+            OfflineVoiceController.resolveMicTapNotice(sttAvailable = true),
+        )
+
+        val context = RuntimeEnvironment.getApplication()
+        val controller = OfflineVoiceController(context, sttAvailabilityChecker = { false })
+        assertFalse(controller.isOnDeviceSttAvailable())
+        controller.startListening()
+        assertFalse(controller.state.value.isListening)
+        assertEquals(
+            "Voice input isn't available on this phone yet.",
+            controller.state.value.statusMessage,
+        )
     }
 }

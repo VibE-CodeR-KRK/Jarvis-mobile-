@@ -14,7 +14,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Share
@@ -37,8 +36,8 @@ import com.example.pdf.PdfMarkdownParser
 import com.example.ui.JarvisUiState
 
 /**
- * Extracted horizontal chip bar for Memory, Web Search, Online/Offline mode,
- * Persona, Image generation, Chat Export (PDF, Markdown, JSON), and attached Files.
+ * Extracted horizontal chip bar for Memory, Online/Offline mode,
+ * Persona, Chat Export (PDF, Markdown, JSON), and attached Files.
  */
 @Composable
 internal fun ChatActionChipsRow(

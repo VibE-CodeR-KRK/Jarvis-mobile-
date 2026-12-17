@@ -221,9 +221,11 @@ fun VoiceScreen(
                                         },
                                         CircleShape,
                                     )
-                                    .clickable(enabled = sttAvailable) {
+                                    .clickable {
                                         if (voice.isListening) {
                                             onStopListening()
+                                        } else if (!sttAvailable) {
+                                            onStartListening()
                                         } else {
                                             val hasMic = ContextCompat.checkSelfPermission(
                                                 context,
@@ -276,7 +278,7 @@ fun VoiceScreen(
                         }
                         if (!sttAvailable) {
                             Text(
-                                text = "Microphone not available on this device",
+                                text = com.example.voice.OfflineVoiceController.VOICE_INPUT_UNAVAILABLE_NOTICE,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = CautionAmber,
                                 modifier = Modifier.testTag("voice_ptt_unavailable_label"),

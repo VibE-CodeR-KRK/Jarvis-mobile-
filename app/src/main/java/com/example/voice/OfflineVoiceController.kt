@@ -21,7 +21,16 @@ import kotlinx.coroutines.flow.update
 import java.util.Locale
 import java.util.UUID
 
-class OfflineVoiceController(private val context: Context) {
+class OfflineVoiceController(
+    private val context: Context,
+    private val sttAvailabilityChecker: () -> Boolean = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+        } else {
+            false
+        }
+    },
+) {
 
     private val _state = MutableStateFlow(VoiceAssistantState())
     val state: StateFlow<VoiceAssistantState> = _state.asStateFlow()
@@ -49,11 +58,7 @@ class OfflineVoiceController(private val context: Context) {
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
 
-        val onDeviceSttReady = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        } else {
-            false
-        }
+        val onDeviceSttReady = isOnDeviceSttAvailable()
 
         _state.update { current ->
             val note = when {
@@ -75,26 +80,25 @@ class OfflineVoiceController(private val context: Context) {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun isOnDeviceSttAvailable(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-        } else {
-            false
+    fun isOnDeviceSttAvailable(): Boolean = sttAvailabilityChecker()
+
+    fun reportSttUnavailable() {
+        _state.update {
+            it.copy(
+                isListening = false,
+                waveformPhase = 0f,
+                statusMessage = VOICE_INPUT_UNAVAILABLE_NOTICE,
+            )
         }
     }
 
     fun startListening() {
-        if (!hasRecordAudioPermission()) {
-            _state.update { it.copy(statusMessage = "Microphone permission is required for Push-to-Talk.") }
+        if (!isOnDeviceSttAvailable()) {
+            reportSttUnavailable()
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-            _state.update {
-                it.copy(
-                    isListening = false,
-                    statusMessage = "On-device SpeechRecognizer is not available on this device/ROM. Cloud fallback is disabled.",
-                )
-            }
+        if (!hasRecordAudioPermission()) {
+            _state.update { it.copy(statusMessage = "Microphone permission is required for Push-to-Talk.") }
             return
         }
 
@@ -235,5 +239,12 @@ class OfflineVoiceController(private val context: Context) {
                 _state.update { it.copy(ttsVoiceLabel = "System TTS unavailable") }
             }
         }
+    }
+
+    companion object {
+        const val VOICE_INPUT_UNAVAILABLE_NOTICE = "Voice input isn't available on this phone yet."
+
+        fun resolveMicTapNotice(sttAvailable: Boolean): String? =
+            if (sttAvailable) null else VOICE_INPUT_UNAVAILABLE_NOTICE
     }
 }
