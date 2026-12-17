@@ -77,6 +77,7 @@ class Round4FixesTest {
                 OnlineChatCoordinator.shouldSearchWebOnline(
                     prompt = prompt,
                     webSearchEnabled = true,
+                    routeOnline = true,
                     offlineOnly = false,
                     isSummaryRequest = false,
                 ),
@@ -101,6 +102,7 @@ class Round4FixesTest {
                 OnlineChatCoordinator.shouldSearchWebOnline(
                     prompt = prompt,
                     webSearchEnabled = true,
+                    routeOnline = true,
                     offlineOnly = false,
                     isSummaryRequest = false,
                 ),

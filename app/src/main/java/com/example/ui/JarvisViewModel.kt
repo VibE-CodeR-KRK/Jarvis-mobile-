@@ -519,6 +519,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         val shouldSearchWeb = OnlineChatCoordinator.shouldSearchWebOnline(
             prompt = prompt,
             webSearchEnabled = state.webSearchEnabled,
+            routeOnline = routeOnlineNow,
             offlineOnly = state.offlineOnly,
             isSummaryRequest = summaryPlanHintCheck(prompt),
             providerSupportsWebSearch = true,
@@ -699,12 +700,14 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                     val shouldSearchWeb = OnlineChatCoordinator.shouldSearchWebOnline(
                         prompt = prompt,
                         webSearchEnabled = state.webSearchEnabled,
+                        routeOnline = routeOnlineNow,
                         offlineOnly = state.offlineOnly,
                         isSummaryRequest = summaryPlanHintCheck(prompt),
                         providerSupportsWebSearch = providerSupportsWebSearch,
                     )
                     val webSearchAvailable = OnlineChatCoordinator.isWebSearchAvailableForPrompt(
                         webSearchEnabled = state.webSearchEnabled,
+                        routeOnline = routeOnlineNow,
                         providerSupportsWebSearch = providerSupportsWebSearch,
                         offlineOnly = state.offlineOnly,
                     )
@@ -1014,7 +1017,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
-            val webSearchContext = if (shouldSearchWeb && !state.offlineOnly && summaryPlan == null && !shouldExplainNoVision) {
+            val webSearchContext = if (shouldSearchWeb && summaryPlan == null && !shouldExplainNoVision) {
                 uiSlice.update { it.copy(isSearchingWeb = true) }
                 streamingSlice.value = StreamingSlice(streamingResponse = "Searching the web...", streamingTps = 0f)
                 try {
@@ -2190,6 +2193,7 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
                         )
                         val webSearchAvailable = OnlineChatCoordinator.isWebSearchAvailableForPrompt(
                             webSearchEnabled = state.webSearchEnabled,
+                            routeOnline = true,
                             providerSupportsWebSearch = nextProv.supportsWebSearch,
                             offlineOnly = state.offlineOnly,
                         )

@@ -410,49 +410,104 @@ class Phase5WebSearchTest {
                 com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
                     prompt = prompt,
                     webSearchEnabled = true,
+                    routeOnline = true,
                     offlineOnly = false,
                     isSummaryRequest = false,
                     providerSupportsWebSearch = true,
                 ),
             )
         }
+        // f. routeOnline=true, webSearchEnabled=true, "what time is it" -> false (clock answer handles it)
+        assertFalse(
+            com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
+                prompt = "what time is it",
+                webSearchEnabled = true,
+                routeOnline = true,
+                offlineOnly = true,
+                isSummaryRequest = false,
+                providerSupportsWebSearch = true,
+            )
+        )
+        assertNotNull(
+            com.example.ui.OnlineChatCoordinator.tryAnswerDeviceClock(
+                prompt = "what time is it",
+                hasPendingAttachments = false,
+            )
+        )
 
         val pricePrompt = "latest nvidia share price"
         assertTrue(WebSearchTriggers.needsCurrentInfo(pricePrompt))
+        // a. routeOnline=true, webSearchEnabled=true, offlineOnly=true -> true
         assertTrue(
             com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = pricePrompt,
                 webSearchEnabled = true,
-                offlineOnly = false,
+                routeOnline = true,
+                offlineOnly = true,
                 isSummaryRequest = false,
                 providerSupportsWebSearch = true,
             )
         )
-        assertFalse(
-            com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
-                prompt = pricePrompt,
-                webSearchEnabled = false,
-                offlineOnly = false,
-                isSummaryRequest = false,
-                providerSupportsWebSearch = true,
-            )
-        )
+        // b. routeOnline=false, webSearchEnabled=true, offlineOnly=true -> false
         assertFalse(
             com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = pricePrompt,
                 webSearchEnabled = true,
+                routeOnline = false,
                 offlineOnly = true,
                 isSummaryRequest = false,
                 providerSupportsWebSearch = true,
             )
         )
+        // c. routeOnline=false, webSearchEnabled=true, offlineOnly=false -> true
+        assertTrue(
+            com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
+                prompt = pricePrompt,
+                webSearchEnabled = true,
+                routeOnline = false,
+                offlineOnly = false,
+                isSummaryRequest = false,
+                providerSupportsWebSearch = true,
+            )
+        )
+        // d. routeOnline=true, webSearchEnabled=false, offlineOnly=false -> false
         assertFalse(
             com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = pricePrompt,
                 webSearchEnabled = false,
+                routeOnline = true,
+                offlineOnly = false,
+                isSummaryRequest = false,
+                providerSupportsWebSearch = true,
+            )
+        )
+        // e. routeOnline=true, webSearchEnabled=true, offlineOnly=true, "what's my name" -> false
+        assertFalse(
+            com.example.ui.OnlineChatCoordinator.shouldSearchWebOnline(
+                prompt = "what's my name",
+                webSearchEnabled = true,
+                routeOnline = true,
                 offlineOnly = true,
                 isSummaryRequest = false,
                 providerSupportsWebSearch = true,
+            )
+        )
+
+        // isWebSearchAvailableForPrompt mirrors the same online vs offline-only distinction
+        assertTrue(
+            com.example.ui.OnlineChatCoordinator.isWebSearchAvailableForPrompt(
+                webSearchEnabled = true,
+                routeOnline = true,
+                providerSupportsWebSearch = true,
+                offlineOnly = true,
+            )
+        )
+        assertFalse(
+            com.example.ui.OnlineChatCoordinator.isWebSearchAvailableForPrompt(
+                webSearchEnabled = true,
+                routeOnline = false,
+                providerSupportsWebSearch = true,
+                offlineOnly = true,
             )
         )
     }

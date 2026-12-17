@@ -104,6 +104,7 @@ class OnlineFlowIntegrationTest {
             OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = "Latest news today",
                 webSearchEnabled = true,
+                routeOnline = true,
                 offlineOnly = false,
                 isSummaryRequest = false,
             )
@@ -112,6 +113,7 @@ class OnlineFlowIntegrationTest {
             OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = "Latest news today",
                 webSearchEnabled = false,
+                routeOnline = false,
                 offlineOnly = true,
                 isSummaryRequest = false,
             )
@@ -120,6 +122,7 @@ class OnlineFlowIntegrationTest {
             OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = "what's my name",
                 webSearchEnabled = true,
+                routeOnline = true,
                 offlineOnly = false,
                 isSummaryRequest = false,
             )
@@ -128,6 +131,7 @@ class OnlineFlowIntegrationTest {
             OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = "Summarize this latest report",
                 webSearchEnabled = true,
+                routeOnline = true,
                 offlineOnly = false,
                 isSummaryRequest = true,
             )
@@ -275,6 +279,7 @@ class OnlineFlowIntegrationTest {
             OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = "Latest news today",
                 webSearchEnabled = true,
+                routeOnline = true,
                 offlineOnly = false,
                 isSummaryRequest = false,
                 providerSupportsWebSearch = false,

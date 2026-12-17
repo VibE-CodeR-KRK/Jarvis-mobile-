@@ -78,15 +78,16 @@ object OnlineChatCoordinator {
     fun shouldSearchWebOnline(
         prompt: String,
         webSearchEnabled: Boolean,
+        routeOnline: Boolean,
         offlineOnly: Boolean,
         isSummaryRequest: Boolean,
         providerSupportsWebSearch: Boolean = true,
     ): Boolean {
         if (!webSearchEnabled) return false
-        if (offlineOnly) return false
-        if (!providerSupportsWebSearch) return false
         if (isSummaryRequest) return false
+        if (!providerSupportsWebSearch) return false
         if (WebSearchTriggers.isPersonalOrChatMeta(prompt)) return false
+        if (!routeOnline && offlineOnly) return false
         return WebSearchTriggers.needsCurrentInfo(prompt)
     }
 
@@ -104,9 +105,10 @@ object OnlineChatCoordinator {
 
     fun isWebSearchAvailableForPrompt(
         webSearchEnabled: Boolean,
+        routeOnline: Boolean,
         providerSupportsWebSearch: Boolean,
         offlineOnly: Boolean = false,
-    ): Boolean = !offlineOnly && webSearchEnabled && providerSupportsWebSearch
+    ): Boolean = webSearchEnabled && providerSupportsWebSearch && (routeOnline || !offlineOnly)
 
     fun formatWebSearchContext(webSearchContext: WebSearchPromptContext?): String {
         if (webSearchContext == null || webSearchContext.results.isEmpty()) return ""

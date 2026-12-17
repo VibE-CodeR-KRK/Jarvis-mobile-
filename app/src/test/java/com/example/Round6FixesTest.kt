@@ -196,6 +196,7 @@ class Round6FixesTest {
         val shouldSearch = OnlineChatCoordinator.shouldSearchWebOnline(
             prompt = prompt,
             webSearchEnabled = true,
+            routeOnline = true,
             offlineOnly = false,
             isSummaryRequest = false,
             providerSupportsWebSearch = true,
@@ -206,6 +207,7 @@ class Round6FixesTest {
 
         val webSearchAvailable = OnlineChatCoordinator.isWebSearchAvailableForPrompt(
             webSearchEnabled = true,
+            routeOnline = true,
             providerSupportsWebSearch = true,
         )
         assertTrue(webSearchAvailable)
@@ -273,6 +275,7 @@ class Round6FixesTest {
             val shouldSearch = OnlineChatCoordinator.shouldSearchWebOnline(
                 prompt = prompt,
                 webSearchEnabled = globalChip,
+                routeOnline = true,
                 offlineOnly = false,
                 isSummaryRequest = false,
                 providerSupportsWebSearch = provider.supportsWebSearch,
@@ -300,6 +303,7 @@ class Round6FixesTest {
         assertFalse(
             OnlineChatCoordinator.isWebSearchAvailableForPrompt(
                 webSearchEnabled = true,
+                routeOnline = true,
                 providerSupportsWebSearch = disabledProvider.supportsWebSearch,
             ),
         )
@@ -310,6 +314,7 @@ class Round6FixesTest {
         assertTrue(
             OnlineChatCoordinator.isWebSearchAvailableForPrompt(
                 webSearchEnabled = true,
+                routeOnline = true,
                 providerSupportsWebSearch = enabledProvider.supportsWebSearch,
             ),
         )
