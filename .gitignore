@@ -18,3 +18,9 @@ local.properties
 debug.keystore
 *.jks
 .android-preview/
+*.apk
+*.aab
+*.zip
+*.patch
+SHA256SUMS*
+
