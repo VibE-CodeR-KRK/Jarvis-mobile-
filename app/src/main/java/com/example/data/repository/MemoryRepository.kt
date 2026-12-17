@@ -171,6 +171,7 @@ class MemoryRepository(
                     PreferenceEntity(PREF_MEMORY_ENABLED, "true"),
                     PreferenceEntity(PREF_WEB_SEARCH_ENABLED, "false"),
                     PreferenceEntity(PREF_ONLINE_AI_ENABLED, "false"),
+                    PreferenceEntity(PREF_ONLINE_TTS_ENABLED, "false"),
                     PreferenceEntity(PREF_SEEDED_STARTER_MEMORIES, "true"),
                 )
             )
@@ -186,6 +187,9 @@ class MemoryRepository(
             }
             if (!existingPrefs.containsKey(PREF_ONLINE_AI_ENABLED)) {
                 preferenceDao.upsertPreference(PreferenceEntity(PREF_ONLINE_AI_ENABLED, "false"))
+            }
+            if (!existingPrefs.containsKey(PREF_ONLINE_TTS_ENABLED)) {
+                preferenceDao.upsertPreference(PreferenceEntity(PREF_ONLINE_TTS_ENABLED, "false"))
             }
         }
     }

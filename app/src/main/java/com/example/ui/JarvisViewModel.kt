@@ -1849,55 +1849,47 @@ class JarvisViewModel(application: Application) : AndroidViewModel(application) 
         if (lastReply.isBlank()) return
 
         val ttsCfg = state.onlineTtsConfig
-        if (ttsCfg.enabled) {
-            if (state.offlineOnly) {
-                uiSlice.update { it.copy(runtimeNotice = "Offline mode is on — speaking with Android TTS instead.") }
+        val ttsKey = if (ttsCfg.enabled) {
+            apiKeyVault.loadApiKey(com.example.online.ApiKeyVault.TTS_SLOT)
+        } else {
+            null
+        }
+        when (
+            val route = OnlineChatCoordinator.resolveTtsSpeakRoute(
+                config = ttsCfg,
+                offlineOnly = state.offlineOnly,
+                apiKey = ttsKey,
+            )
+        ) {
+            is TtsSpeakRoute.LocalOnly -> speakWithLocalVoice(state, lastReply)
+            is TtsSpeakRoute.LocalFallback -> {
+                uiSlice.update { it.copy(runtimeNotice = route.notice) }
                 speakWithLocalVoice(state, lastReply)
-                return
             }
-            val ttsKey = apiKeyVault.loadApiKey(com.example.online.ApiKeyVault.TTS_SLOT)
-            if (ttsKey.isNullOrBlank()) {
-                uiSlice.update { it.copy(runtimeNotice = "No Online TTS API key saved — speaking with Android TTS instead.") }
-                speakWithLocalVoice(state, lastReply)
-                return
-            }
-            if (ttsCfg.isReady) {
+            is TtsSpeakRoute.Online -> {
                 viewModelScope.launch {
-                    when (
-                        val outcome = onlineApiClient.synthesizeGoogleTts(
-                            apiKey = ttsKey,
-                            text = lastReply,
-                            speedPercent = state.speechSpeedPercent,
-                            voiceName = ttsCfg.voice,
-                            endpointUrl = ttsCfg.baseUrl,
-                        )
-                    ) {
-                        is com.example.online.OnlineTtsOutcome.Success -> {
+                    OnlineChatCoordinator.executeSpeak(
+                        config = ttsCfg,
+                        offlineOnly = state.offlineOnly,
+                        apiKey = route.apiKey,
+                        text = lastReply,
+                        speedPercent = state.speechSpeedPercent,
+                        onlineApiClient = onlineApiClient,
+                        speakLocal = { speakWithLocalVoice(state, it) },
+                        playOnlineAudio = { bytes, onError ->
                             onlineTtsPlayer.playBytes(
-                                audioBytes = outcome.audioBytes,
+                                audioBytes = bytes,
                                 extension = "mp3",
-                                onError = { err ->
-                                    uiSlice.update { it.copy(runtimeNotice = "$err Falling back to Android TTS.") }
-                                    speakWithLocalVoice(state, lastReply)
-                                },
+                                onError = onError,
                             )
-                        }
-                        is com.example.online.OnlineTtsOutcome.Error -> {
-                            val notice = if (outcome.reason.contains("Android TTS", ignoreCase = true)) {
-                                outcome.reason
-                            } else {
-                                "${outcome.reason} Falling back to Android TTS."
-                            }
+                        },
+                        onNotice = { notice ->
                             uiSlice.update { it.copy(runtimeNotice = notice) }
-                            speakWithLocalVoice(state, lastReply)
-                        }
-                    }
+                        },
+                    )
                 }
-                return
             }
         }
-
-        speakWithLocalVoice(state, lastReply)
     }
 
     private fun speakWithLocalVoice(state: JarvisUiState, text: String) {

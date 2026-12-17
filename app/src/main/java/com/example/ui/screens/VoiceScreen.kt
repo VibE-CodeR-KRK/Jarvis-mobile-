@@ -357,7 +357,7 @@ fun VoiceScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Uses Google Cloud Text-to-Speech REST API with an API key stored in Android Keystore. Text is screened for secrets before sending. Falls back to Android TTS if offline or blocked.",
+                                text = "Optional. Needs a Google Cloud key with billing enabled. Leave off to use the phone's built-in voice.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

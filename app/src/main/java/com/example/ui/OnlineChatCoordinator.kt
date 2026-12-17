@@ -2,7 +2,10 @@ package com.example.ui
 
 import com.example.memory.SensitiveDataGuard
 import com.example.online.AiProviderConfig
+import com.example.online.OnlineApiClient
 import com.example.online.OnlineChatOutcome
+import com.example.online.OnlineTtsConfig
+import com.example.online.OnlineTtsOutcome
 import com.example.search.LiveClockHelper
 import com.example.search.WebSearchPromptContext
 import com.example.search.WebSearchTriggers
@@ -35,6 +38,12 @@ data class PendingFallbackOffer(
 sealed interface OnlineSendGate {
     data object Allowed : OnlineSendGate
     data class Blocked(val reason: String) : OnlineSendGate
+}
+
+sealed interface TtsSpeakRoute {
+    data object LocalOnly : TtsSpeakRoute
+    data class LocalFallback(val notice: String) : TtsSpeakRoute
+    data class Online(val apiKey: String) : TtsSpeakRoute
 }
 
 /**
@@ -239,5 +248,72 @@ object OnlineChatCoordinator {
             alreadyTriedProviderIds = tried,
             webSearchContextText = webSearchContextText,
         )
+    }
+
+    fun resolveTtsSpeakRoute(
+        config: OnlineTtsConfig,
+        offlineOnly: Boolean,
+        apiKey: String?,
+    ): TtsSpeakRoute {
+        if (!config.enabled) return TtsSpeakRoute.LocalOnly
+        if (offlineOnly) {
+            return TtsSpeakRoute.LocalFallback("Offline mode is on — speaking with Android TTS instead.")
+        }
+        val cleanKey = apiKey?.trim().orEmpty()
+        if (cleanKey.isEmpty() || !config.hasApiKey) {
+            return TtsSpeakRoute.LocalFallback("No Online TTS API key saved — speaking with Android TTS instead.")
+        }
+        if (!config.isReady) {
+            return TtsSpeakRoute.LocalFallback("Online TTS settings are incomplete — speaking with Android TTS instead.")
+        }
+        return TtsSpeakRoute.Online(cleanKey)
+    }
+
+    suspend fun executeSpeak(
+        config: OnlineTtsConfig,
+        offlineOnly: Boolean,
+        apiKey: String?,
+        text: String,
+        speedPercent: Int,
+        onlineApiClient: OnlineApiClient,
+        speakLocal: (String) -> Unit,
+        playOnlineAudio: suspend (ByteArray, onError: (String) -> Unit) -> Unit,
+        onNotice: (String) -> Unit,
+    ) {
+        if (text.isBlank()) return
+        when (val route = resolveTtsSpeakRoute(config = config, offlineOnly = offlineOnly, apiKey = apiKey)) {
+            is TtsSpeakRoute.LocalOnly -> speakLocal(text)
+            is TtsSpeakRoute.LocalFallback -> {
+                onNotice(route.notice)
+                speakLocal(text)
+            }
+            is TtsSpeakRoute.Online -> {
+                when (
+                    val outcome = onlineApiClient.synthesizeGoogleTts(
+                        apiKey = route.apiKey,
+                        text = text,
+                        speedPercent = speedPercent,
+                        voiceName = config.voice,
+                        endpointUrl = config.baseUrl,
+                    )
+                ) {
+                    is OnlineTtsOutcome.Success -> {
+                        playOnlineAudio(outcome.audioBytes) { err ->
+                            onNotice("$err Falling back to Android TTS.")
+                            speakLocal(text)
+                        }
+                    }
+                    is OnlineTtsOutcome.Error -> {
+                        val notice = if (outcome.reason.contains("Android TTS", ignoreCase = true)) {
+                            outcome.reason
+                        } else {
+                            "${outcome.reason} Falling back to Android TTS."
+                        }
+                        onNotice(notice)
+                        speakLocal(text)
+                    }
+                }
+            }
+        }
     }
 }

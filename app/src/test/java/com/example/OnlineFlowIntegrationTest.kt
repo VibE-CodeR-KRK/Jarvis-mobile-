@@ -289,7 +289,10 @@ class OnlineFlowIntegrationTest {
 
     @Test
     fun onlineTtsConfig_requiresOptInKeyAndHttps() {
-        assertFalse(OnlineTtsConfig().isReady)
+        val fresh = OnlineTtsConfig()
+        assertFalse(fresh.enabled)
+        assertFalse(fresh.hasApiKey)
+        assertFalse(fresh.isReady)
         assertFalse(OnlineTtsConfig(enabled = true, hasApiKey = false).isReady)
         assertFalse(OnlineTtsConfig(enabled = true, hasApiKey = true, baseUrl = "http://insecure.example/v1").isReady)
         assertFalse(OnlineTtsConfig(enabled = true, hasApiKey = true, model = "  ").isReady)
@@ -301,6 +304,87 @@ class OnlineFlowIntegrationTest {
                 voice = OnlineTtsLimits.DEFAULT_GOOGLE_VOICE,
             ).isReady
         )
+    }
+
+    @Test
+    fun onlineTtsDisabled_speaksLocallyWithoutNetworkCallOrGoogleNotice() = kotlinx.coroutines.test.runTest {
+        var networkCalled = false
+        val fakeClient = OnlineApiClient(
+            connectivityChecker = { true },
+            chatHttpClient = okhttp3.OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    networkCalled = true
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(500)
+                        .message("Unexpected")
+                        .body(okhttp3.ResponseBody.create(null, "{}"))
+                        .build()
+                }
+                .build(),
+        )
+        var spokenLocally: String? = null
+        var onlinePlayed = false
+        val notices = mutableListOf<String>()
+
+        OnlineChatCoordinator.executeSpeak(
+            config = OnlineTtsConfig(enabled = false, hasApiKey = true),
+            offlineOnly = false,
+            apiKey = "AIzaFakeTtsKey123",
+            text = "Reply spoken with Android voice",
+            speedPercent = 120,
+            onlineApiClient = fakeClient,
+            speakLocal = { spokenLocally = it },
+            playOnlineAudio = { _, _ -> onlinePlayed = true },
+            onNotice = { notices += it },
+        )
+
+        assertFalse("Disabled online TTS must not call Google client", networkCalled)
+        assertFalse(onlinePlayed)
+        assertEquals("Reply spoken with Android voice", spokenLocally)
+        assertTrue("Disabled online TTS must emit no notice about Google", notices.isEmpty())
+    }
+
+    @Test
+    fun onlineTtsEnabledWithNoKey_fallsBackToAndroidVoiceWithoutNetworkCall() = kotlinx.coroutines.test.runTest {
+        var networkCalled = false
+        val fakeClient = OnlineApiClient(
+            connectivityChecker = { true },
+            chatHttpClient = okhttp3.OkHttpClient.Builder()
+                .addInterceptor { chain ->
+                    networkCalled = true
+                    okhttp3.Response.Builder()
+                        .request(chain.request())
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(500)
+                        .message("Unexpected")
+                        .body(okhttp3.ResponseBody.create(null, "{}"))
+                        .build()
+                }
+                .build(),
+        )
+        var spokenLocally: String? = null
+        var onlinePlayed = false
+        val notices = mutableListOf<String>()
+
+        OnlineChatCoordinator.executeSpeak(
+            config = OnlineTtsConfig(enabled = true, hasApiKey = false),
+            offlineOnly = false,
+            apiKey = null,
+            text = "Fallback to phone voice",
+            speedPercent = 100,
+            onlineApiClient = fakeClient,
+            speakLocal = { spokenLocally = it },
+            playOnlineAudio = { _, _ -> onlinePlayed = true },
+            onNotice = { notices += it },
+        )
+
+        assertFalse("Enabled online TTS with no key must not make a network call", networkCalled)
+        assertFalse(onlinePlayed)
+        assertEquals("Fallback to phone voice", spokenLocally)
+        assertEquals(1, notices.size)
+        assertTrue(notices.first().contains("Android TTS", ignoreCase = true))
     }
 
     @Test
